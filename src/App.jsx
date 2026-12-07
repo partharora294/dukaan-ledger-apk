@@ -791,4 +791,1618 @@ export default function App() {
       const d = new Date();
       d.setDate(d.getDate() - i);
       const key = getLocalDateKey(d);
-      const label = d.toLocaleDateString('
+      const label = d.toLocaleDateString('en-IN', { day: '2-digit', month: 'short' });
+
+      const daySales = sales.filter((s) => getLocalDateKey(new Date(s.created_at)) === key);
+      const dayCash =
+        daySales
+          .filter((s) => s.type !== 'RETURN' && s.payment_mode === 'CASH')
+          .reduce((a, b) => a + b.amount, 0) -
+        daySales
+          .filter((s) => s.type === 'RETURN')
+          .reduce((a, b) => a + b.amount, 0);
+
+      const dayDigital = daySales
+        .filter(
+          (s) =>
+            s.type !== 'RETURN' &&
+            (s.payment_mode === 'UPI' || s.payment_mode === 'CARD' || s.payment_mode === 'BANK')
+        )
+        .reduce((a, b) => a + b.amount, 0);
+
+      const dayCredit = ledgerEntries
+        .filter(
+          (l) =>
+            l.type === 'CREDIT_GIVEN' && getLocalDateKey(new Date(l.created_at)) === key
+        )
+        .reduce((a, b) => a + b.amount, 0);
+
+      const total = Math.max(0, dayCash + dayDigital + dayCredit);
+      days.push({ key, label, total });
+    }
+
+    const maxDailyTotal = Math.max(...days.map((d) => d.total), 1);
+
+    const activeDebtors = [...creditors]
+      .filter((c) => c.total_due > 0)
+      .sort((a, b) => b.total_due - a.total_due);
+
+    const top5Debtors = activeDebtors.slice(0, 5);
+    const maxDebtorDue = top5Debtors.length > 0 ? top5Debtors[0].total_due : 1;
+
+    let explanationSentences = [];
+    if (activeDebtors.length === 0) {
+      explanationSentences.push(
+        'Zero pending customer credit right now. All ethnic wear credit accounts are settled.'
+      );
+    } else {
+      const top2Sum = activeDebtors.slice(0, 2).reduce((sum, c) => sum + c.total_due, 0);
+      const top2Share = Math.round((top2Sum / totalPendingCredit) * 100);
+      if (activeDebtors.length === 1) {
+        explanationSentences.push(
+          `1 customer (${activeDebtors[0].name}) holds 100% of your pending credit (${formatINR(totalPendingCredit)}).`
+        );
+      } else {
+        explanationSentences.push(
+          `Top 2 credit buyers (${activeDebtors[0].name} and ${activeDebtors[1].name}) hold ${formatINR(top2Sum)} (${top2Share}% of total pending credit).`
+        );
+      }
+    }
+
+    return {
+      totalPendingCredit,
+      netCashInHandAllTime,
+      allCashReturns,
+      totalDigitalBankAllTime,
+      recoveryRate,
+      days,
+      maxDailyTotal,
+      top5Debtors,
+      maxDebtorDue,
+      explanationSentences
+    };
+  }, [sales, creditors, ledgerEntries, chartRange]);
+
+  const filteredCreditors = useMemo(() => {
+    const q = ledgerSearch.trim().toLowerCase();
+    let list = creditors.filter(
+      (c) => c.name.toLowerCase().includes(q) || c.phone.includes(q)
+    );
+    if (ledgerSort === 'due_desc') list.sort((a, b) => b.total_due - a.total_due);
+    else if (ledgerSort === 'recent')
+      list.sort((a, b) => new Date(b.updated_at) - new Date(a.updated_at));
+    else list.sort((a, b) => a.name.localeCompare(b.name));
+    return list;
+  }, [creditors, ledgerSearch, ledgerSort]);
+
+  if (!storeProfile || isEditingProfile) {
+    return (
+      <div className="min-h-screen bg-slate-900 text-white flex flex-col justify-center p-5 max-w-md mx-auto">
+        <div className="bg-slate-800 border border-slate-700 rounded-3xl p-6 space-y-5 shadow-2xl">
+          <div>
+            <span className="text-[11px] font-bold uppercase tracking-wider text-rose-400">
+              Store Receipt Setup
+            </span>
+            <h1 className="text-2xl font-extrabold text-white mt-0.5">
+              Chunari The Ethnic Store
+            </h1>
+            <p className="text-xs text-slate-400 mt-1">
+              These details will print automatically at the top of every 58mm thermal receipt bill.
+            </p>
+          </div>
+
+          <form onSubmit={handleSaveStoreProfile} className="space-y-3.5">
+            <div>
+              <label className="block text-xs font-semibold text-slate-300 mb-1">
+                Business / Shop Name *
+              </label>
+              <input
+                type="text"
+                value={setupForm.businessName}
+                onChange={(e) =>
+                  setSetupForm({ ...setupForm, businessName: e.target.value })
+                }
+                placeholder="Chunari The Ethnic Store"
+                className="w-full px-3.5 py-2.5 rounded-xl bg-slate-900 border border-slate-700 text-white text-sm focus:outline-none focus:border-rose-500"
+              />
+            </div>
+
+            <div>
+              <label className="block text-xs font-semibold text-slate-300 mb-1">
+                Shop Address *
+              </label>
+              <textarea
+                rows={2}
+                value={setupForm.address}
+                onChange={(e) =>
+                  setSetupForm({ ...setupForm, address: e.target.value })
+                }
+                placeholder="Market Road, City, State - PIN"
+                className="w-full px-3.5 py-2.5 rounded-xl bg-slate-900 border border-slate-700 text-white text-sm focus:outline-none focus:border-rose-500"
+              />
+            </div>
+
+            <div>
+              <label className="block text-xs font-semibold text-slate-300 mb-1">
+                Contact Number *
+              </label>
+              <input
+                type="tel"
+                value={setupForm.contact}
+                onChange={(e) =>
+                  setSetupForm({ ...setupForm, contact: e.target.value })
+                }
+                placeholder="+91 98XXXXXXXX"
+                className="w-full px-3.5 py-2.5 rounded-xl bg-slate-900 border border-slate-700 text-white text-sm focus:outline-none focus:border-rose-500"
+              />
+            </div>
+
+            <div>
+              <label className="block text-xs font-semibold text-slate-300 mb-1">
+                GST Number (GSTIN)
+              </label>
+              <input
+                type="text"
+                value={setupForm.gstin}
+                onChange={(e) =>
+                  setSetupForm({ ...setupForm, gstin: e.target.value })
+                }
+                placeholder="e.g., 09ABCDE1234F1Z5 (Optional)"
+                className="w-full px-3.5 py-2.5 rounded-xl bg-slate-900 border border-slate-700 text-white text-sm uppercase focus:outline-none focus:border-rose-500"
+              />
+            </div>
+
+            <div className="flex gap-2 pt-2">
+              {storeProfile && (
+                <button
+                  type="button"
+                  onClick={() => setIsEditingProfile(false)}
+                  className="flex-1 py-3 rounded-xl bg-slate-700 text-slate-200 font-bold text-sm"
+                >
+                  Cancel
+                </button>
+              )}
+              <button
+                type="submit"
+                className="flex-1 py-3 rounded-xl bg-rose-600 hover:bg-rose-500 text-white font-bold text-sm shadow-lg"
+              >
+                Save & Start Billing
+              </button>
+            </div>
+          </form>
+        </div>
+      </div>
+    );
+  }
+
+  if (!isUnlocked) {
+    return (
+      <div className="min-h-screen bg-slate-900 text-white flex flex-col items-center justify-center p-6">
+        <div className="w-16 h-16 rounded-2xl bg-rose-600 flex items-center justify-center mb-4 shadow-lg">
+          <Lock className="w-8 h-8 text-white" />
+        </div>
+        <h1 className="text-xl font-bold tracking-tight">{storeProfile.businessName}</h1>
+        <p className="text-slate-400 text-sm mt-1 text-center">
+          Enter 4-digit shop PIN to unlock counter
+        </p>
+
+        <form onSubmit={handleUnlock} className="w-full max-w-xs mt-6 space-y-4">
+          <input
+            type="password"
+            inputMode="numeric"
+            maxLength={4}
+            value={pinInput}
+            onChange={(e) => setPinInput(e.target.value.replace(/\D/g, ''))}
+            placeholder="••••"
+            className="w-full text-center text-3xl tracking-[0.75em] py-3.5 rounded-xl bg-slate-800 border border-slate-700 text-white focus:outline-none focus:border-rose-500"
+            autoFocus
+          />
+          {pinError && (
+            <p className="text-rose-400 text-xs text-center font-medium">{pinError}</p>
+          )}
+          <button
+            type="submit"
+            className="w-full py-3.5 rounded-xl bg-rose-600 hover:bg-rose-500 font-semibold text-base"
+          >
+            Unlock Store
+          </button>
+        </form>
+      </div>
+    );
+  }
+
+  const activeCreditor = creditors.find((c) => c.id === activeCreditorId);
+  const activeCreditorEntries = ledgerEntries.filter(
+    (l) => l.creditor_id === activeCreditorId
+  );
+
+  return (
+    <div className="min-h-screen bg-slate-50 text-slate-900 pb-24 max-w-md mx-auto shadow-xl border-x border-slate-200 relative">
+      <header className="sticky top-0 z-20 bg-white border-b border-slate-200 px-4 py-3 flex items-center justify-between no-print">
+        <div className="min-w-0 pr-2">
+          <div className="flex items-center gap-1.5">
+            <h1 className="text-base font-extrabold text-slate-900 truncate">
+              {storeProfile.businessName}
+            </h1>
+            <span className="shrink-0 inline-flex items-center gap-1 text-[9px] font-bold uppercase px-1.5 py-0.5 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200">
+              <ShieldCheck className="w-2.5 h-2.5" /> Offline
+            </span>
+          </div>
+          <p className="text-[11px] text-slate-500 truncate">
+            {storeProfile.gstin ? `GSTIN: ${storeProfile.gstin}` : storeProfile.contact}
+          </p>
+        </div>
+
+        <div className="flex items-center gap-1.5 shrink-0">
+          <button
+            onClick={() => {
+              setSetupForm(storeProfile);
+              setIsEditingProfile(true);
+            }}
+            className="p-2 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700"
+            title="Edit Shop Receipt Header"
+          >
+            <Settings className="w-4 h-4" />
+          </button>
+          <button
+            onClick={() => setShowBackupModal(true)}
+            className="flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-slate-900 text-white text-xs font-semibold"
+          >
+            <Download className="w-3.5 h-3.5 text-emerald-400" />
+            Backup
+          </button>
+        </div>
+      </header>
+
+      {toast && (
+        <div
+          className={`fixed top-16 left-1/2 -translate-x-1/2 z-50 px-4 py-2.5 rounded-xl shadow-lg text-xs font-semibold flex items-center gap-2 no-print ${
+            toast.type === 'error' ? 'bg-rose-600 text-white' : 'bg-slate-900 text-white'
+          }`}
+        >
+          <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
+          <span>{toast.msg}</span>
+        </div>
+      )}
+
+      {activeTab === 'bill' && (
+        <main className="p-4 space-y-4">
+          <form
+            onSubmit={handleAddBillItem}
+            className="bg-white rounded-2xl p-4 border border-slate-200 shadow-sm space-y-3 no-print"
+          >
+            <div className="flex justify-between items-center">
+              <h2 className="text-xs font-extrabold uppercase tracking-wider text-slate-600">
+                1. Add Product to Bill
+              </h2>
+              <span className="text-[11px] font-bold text-rose-600">
+                Bill #{String(billSeq).padStart(4, '0')}
+              </span>
+            </div>
+
+            <div className="grid grid-cols-4 gap-1.5">
+              {PRODUCT_PRESETS.map((prod) => (
+                <button
+                  key={prod}
+                  type="button"
+                  onClick={() => setSelectedProductType(prod)}
+                  className={`py-2 rounded-xl text-xs font-bold border transition ${
+                    selectedProductType === prod
+                      ? 'bg-rose-600 text-white border-rose-600'
+                      : 'bg-slate-50 text-slate-700 border-slate-200'
+                  }`}
+                >
+                  {prod}
+                </button>
+              ))}
+              <button
+                type="button"
+                onClick={() => setSelectedProductType('CUSTOM')}
+                className={`py-2 rounded-xl text-xs font-bold border transition ${
+                  selectedProductType === 'CUSTOM'
+                    ? 'bg-slate-900 text-white border-slate-900'
+                    : 'bg-slate-50 text-slate-700 border-slate-200'
+                }`}
+              >
+                + Custom
+              </button>
+            </div>
+
+            {selectedProductType === 'CUSTOM' && (
+              <input
+                type="text"
+                value={customProductName}
+                onChange={(e) => setCustomProductName(e.target.value)}
+                placeholder="Enter custom product name (e.g., Lehenga, Dupatta)"
+                className="w-full px-3.5 py-2.5 text-sm bg-slate-50 border border-slate-200 rounded-xl focus:outline-none focus:border-rose-600"
+                autoFocus
+              />
+            )}
+
+            <div className="grid grid-cols-3 gap-2">
+              <div className="col-span-2">
+                <label className="block text-[11px] font-semibold text-slate-500 mb-1">
+                  MRP Price (₹) *
+                </label>
+                <input
+                  type="number"
+                  inputMode="decimal"
+                  value={itemMrp}
+                  onChange={(e) => setItemMrp(e.target.value)}
+                  placeholder="0.00"
+                  className="w-full px-3 py-2.5 text-lg font-extrabold bg-slate-50 border border-slate-200 rounded-xl focus:outline-none focus:border-rose-600"
+                />
+              </div>
+              <div>
+                <label className="block text-[11px] font-semibold text-slate-500 mb-1">
+                  Qty
+                </label>
+                <input
+                  type="number"
+                  inputMode="numeric"
+                  min="1"
+                  value={itemQty}
+                  onChange={(e) => setItemQty(e.target.value)}
+                  className="w-full px-3 py-2.5 text-lg font-extrabold text-center bg-slate-50 border border-slate-200 rounded-xl focus:outline-none focus:border-rose-600"
+                />
+              </div>
+            </div>
+
+            <button
+              type="submit"
+              className="w-full py-2.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold flex items-center justify-center gap-1.5"
+            >
+              <Plus className="w-4 h-4" /> Add Item to Bill
+            </button>
+          </form>
+
+          {billItems.length > 0 && (
+            <div className="bg-white rounded-2xl p-4 border border-slate-200 shadow-sm space-y-3 no-print">
+              <h3 className="text-xs font-extrabold uppercase tracking-wider text-slate-600">
+                2. Bill Summary & Discount
+              </h3>
+
+              <div className="divide-y divide-slate-100">
+                {billItems.map((item) => (
+                  <div
+                    key={item.id}
+                    className="py-2 flex items-center justify-between text-xs"
+                  >
+                    <div>
+                      <span className="font-bold text-slate-900">{item.name}</span>
+                      <span className="text-slate-500 block text-[11px]">
+                        {item.qty} × {formatINR(item.mrp)}
+                      </span>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <span className="font-extrabold text-slate-900">
+                        {formatINR(item.amount)}
+                      </span>
+                      <button
+                        onClick={() => handleRemoveBillItem(item.id)}
+                        className="text-slate-400 hover:text-rose-600 p-1"
+                      >
+                        <X className="w-4 h-4" />
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+
+              <div className="pt-2 border-t border-slate-100">
+                <label className="block text-[11px] font-bold text-slate-600 mb-1.5">
+                  Select Discount %
+                </label>
+                <div className="grid grid-cols-4 gap-1.5">
+                  {DISCOUNT_PRESETS.map((pct) => (
+                    <button
+                      key={pct}
+                      type="button"
+                      onClick={() => setDiscountPercent(pct)}
+                      className={`py-2 rounded-xl text-xs font-extrabold border transition ${
+                        discountPercent === pct
+                          ? 'bg-emerald-600 text-white border-emerald-600'
+                          : 'bg-slate-50 text-slate-700 border-slate-200'
+                      }`}
+                    >
+                      {pct === 0 ? 'No Disc' : `${pct}% OFF`}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div className="grid grid-cols-2 gap-2 pt-1">
+                <input
+                  type="text"
+                  value={billCustomerName}
+                  onChange={(e) => setBillCustomerName(e.target.value)}
+                  placeholder="Customer Name (Opt.)"
+                  className="px-3 py-2 text-xs bg-slate-50 border border-slate-200 rounded-xl"
+                />
+                <select
+                  value={billPaymentMode}
+                  onChange={(e) => setBillPaymentMode(e.target.value)}
+                  className="px-3 py-2 text-xs font-bold bg-slate-50 border border-slate-200 rounded-xl"
+                >
+                  <option value="CASH">Paid: CASH</option>
+                  <option value="UPI">Paid: UPI</option>
+                  <option value="CARD">Paid: CARD</option>
+                  <option value="BANK">Paid: BANK</option>
+                </select>
+              </div>
+
+              <div className="bg-slate-50 p-3 rounded-xl space-y-1 text-xs">
+                <div className="flex justify-between text-slate-600">
+                  <span>Subtotal</span>
+                  <span className="font-bold">{formatINR(billTotals.subtotal)}</span>
+                </div>
+                <div className="flex justify-between text-emerald-700">
+                  <span>Discount ({discountPercent}%)</span>
+                  <span className="font-bold">
+                    -{formatINR(billTotals.discountAmount)}
+                  </span>
+                </div>
+                <div className="flex justify-between text-base font-extrabold text-slate-900 pt-1.5 border-t border-slate-200">
+                  <span>Final Total</span>
+                  <span>{formatINR(billTotals.netTotal)}</span>
+                </div>
+              </div>
+
+              <button
+                type="button"
+                onClick={handleGenerateBill}
+                className="w-full py-3.5 rounded-xl bg-rose-600 hover:bg-rose-700 text-white font-extrabold text-sm shadow-sm flex items-center justify-center gap-2"
+              >
+                <Receipt className="w-4 h-4" /> Generate Thermal Receipt Bill
+              </button>
+            </div>
+          )}
+
+          {generatedReceipt && (
+            <div className="space-y-3">
+              <div className="flex items-center justify-between no-print">
+                <span className="text-xs font-extrabold uppercase text-emerald-700">
+                  Receipt Ready for 58mm Printer
+                </span>
+                <button
+                  onClick={() => setGeneratedReceipt(null)}
+                  className="text-xs font-bold text-slate-500 underline"
+                >
+                  Close Preview
+                </button>
+              </div>
+
+              <div
+                id="thermal-receipt-print-area"
+                className="bg-white border border-slate-300 rounded-xl p-5 mx-auto max-w-[300px] shadow-md text-slate-900 font-mono text-xs"
+              >
+                <div className="text-center space-y-0.5 pb-3 border-b border-dashed border-slate-400">
+                  <h2 className="text-base font-black uppercase tracking-wide">
+                    {storeProfile.businessName}
+                  </h2>
+                  <p className="text-[11px] leading-snug">{storeProfile.address}</p>
+                  <p className="text-[11px]">{storeProfile.contact}</p>
+                  {storeProfile.gstin && (
+                    <p className="text-[11px] font-bold">
+                      GSTIN: {storeProfile.gstin}
+                    </p>
+                  )}
+                  <p className="pt-2 text-xs font-extrabold tracking-[0.2em] uppercase">
+                    TAX INVOICE / RECEIPT
+                  </p>
+                </div>
+
+                <div className="py-2.5 border-b border-dashed border-slate-400 space-y-1 text-[11px]">
+                  <div className="flex justify-between">
+                    <span className="text-slate-600">BILL NO.</span>
+                    <span className="font-bold">{generatedReceipt.invoiceNo}</span>
+                  </div>
+                  <div className="flex justify-between">
+                    <span className="text-slate-600">DATE</span>
+                    <span className="font-bold">
+                      {formatDateShort(generatedReceipt.createdAt)}
+                    </span>
+                  </div>
+                  <div className="flex justify-between">
+                    <span className="text-slate-600">CUSTOMER</span>
+                    <span className="font-bold">{generatedReceipt.customerName}</span>
+                  </div>
+                  <div className="flex justify-between">
+                    <span className="text-slate-600">PAYMENT</span>
+                    <span className="font-bold">{generatedReceipt.paymentMode}</span>
+                  </div>
+                </div>
+
+                <div className="py-2.5 border-b border-dashed border-slate-400">
+                  <div className="flex justify-between font-bold text-[10px] uppercase pb-1.5 border-b border-slate-300">
+                    <span className="w-1/2">ITEM</span>
+                    <span className="w-1/6 text-center">QTY</span>
+                    <span className="w-1/3 text-right">AMOUNT</span>
+                  </div>
+                  <div className="divide-y divide-dotted divide-slate-300">
+                    {generatedReceipt.items.map((it) => (
+                      <div key={it.id} className="py-1.5 flex justify-between items-start">
+                        <div className="w-1/2 pr-1">
+                          <span className="font-bold block">{it.name}</span>
+                          <span className="text-[10px] text-slate-600">
+                            @ ₹{it.mrp.toFixed(2)}
+                          </span>
+                        </div>
+                        <span className="w-1/6 text-center font-bold">{it.qty}</span>
+                        <span className="w-1/3 text-right font-bold">
+                          ₹{it.amount.toFixed(2)}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="py-2.5 border-b border-dashed border-slate-400 space-y-1 text-[11px]">
+                  <div className="flex justify-between">
+                    <span>Subtotal</span>
+                    <span className="font-bold">
+                      ₹{generatedReceipt.subtotal.toFixed(2)}
+                    </span>
+                  </div>
+                  <div className="flex justify-between">
+                    <span>Discount ({generatedReceipt.discountPercent}%)</span>
+                    <span className="font-bold">
+                      -₹{generatedReceipt.discountAmount.toFixed(2)}
+                    </span>
+                  </div>
+                  <div className="flex justify-between text-sm font-black pt-1.5 border-t border-slate-800">
+                    <span>TOTAL</span>
+                    <span>₹{generatedReceipt.netTotal.toFixed(2)}</span>
+                  </div>
+                </div>
+
+                <div className="pt-3 text-center space-y-1">
+                  <p className="text-[11px] font-semibold">
+                    Payment received with thanks.
+                  </p>
+                  <p className="text-xs font-extrabold tracking-[0.18em] uppercase">
+                    THANK YOU
+                  </p>
+                  <p className="text-[10px] text-slate-600">
+                    Please visit {storeProfile.businessName} again!
+                  </p>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-2 gap-2.5 no-print">
+                <button
+                  type="button"
+                  onClick={handlePrintThermal}
+                  className="py-3 px-3 rounded-xl bg-slate-900 text-white text-xs font-bold flex items-center justify-center gap-1.5 shadow-sm"
+                >
+                  <Printer className="w-4 h-4 text-emerald-400" /> System Print (58mm)
+                </button>
+                <button
+                  type="button"
+                  onClick={handleSendToPrinterApp}
+                  className="py-3 px-3 rounded-xl bg-indigo-600 text-white text-xs font-bold flex items-center justify-center gap-1.5 shadow-sm"
+                >
+                  <Printer className="w-4 h-4" /> Bluetooth Print App
+                </button>
+              </div>
+            </div>
+          )}
+        </main>
+      )}
+
+      {activeTab === 'sale' && (
+        <main className="p-4 space-y-4">
+          <div className="grid grid-cols-2 gap-2 bg-slate-200/80 p-1 rounded-2xl">
+            <button
+              type="button"
+              onClick={() => setQuickModeType('SALE')}
+              className={`py-2.5 rounded-xl text-xs font-extrabold transition ${
+                quickModeType === 'SALE'
+                  ? 'bg-white text-slate-900 shadow-sm'
+                  : 'text-slate-600'
+              }`}
+            >
+              + New Quick Sale
+            </button>
+            <button
+              type="button"
+              onClick={() => setQuickModeType('RETURN')}
+              className={`py-2.5 rounded-xl text-xs font-extrabold flex items-center justify-center gap-1 transition ${
+                quickModeType === 'RETURN'
+                  ? 'bg-rose-600 text-white shadow-sm'
+                  : 'text-slate-600'
+              }`}
+            >
+              <RotateCcw className="w-3.5 h-3.5" /> Product Return (Cash)
+            </button>
+          </div>
+
+          <div
+            className={`rounded-2xl p-4 border shadow-sm space-y-3 ${
+              quickModeType === 'RETURN'
+                ? 'bg-rose-50/70 border-rose-200'
+                : 'bg-white border-slate-200'
+            }`}
+          >
+            <label className="block text-xs font-extrabold uppercase tracking-wider text-slate-600">
+              {quickModeType === 'RETURN'
+                ? 'Enter Cash Refund Amount Returned to Customer (₹)'
+                : 'Enter Sale Amount (₹)'}
+            </label>
+
+            <div className="relative">
+              <span className="absolute left-3.5 top-1/2 -translate-y-1/2 text-2xl font-bold text-slate-400">
+                ₹
+              </span>
+              <input
+                type="number"
+                inputMode="decimal"
+                value={saleAmount}
+                onChange={(e) => setSaleAmount(e.target.value)}
+                placeholder="0"
+                className="w-full pl-9 pr-4 py-3.5 text-3xl font-extrabold text-slate-900 bg-white border border-slate-200 rounded-xl focus:outline-none focus:border-rose-600"
+              />
+            </div>
+
+            <input
+              type="text"
+              value={saleNote}
+              onChange={(e) => setSaleNote(e.target.value)}
+              placeholder={
+                quickModeType === 'RETURN'
+                  ? 'Returned item note (e.g., Size issue Suit returned)'
+                  : 'Product / Note (e.g., Saree, Suit, Dress)'
+              }
+              className="w-full px-3.5 py-2.5 text-sm bg-white border border-slate-200 rounded-xl focus:outline-none focus:border-rose-600"
+            />
+
+            {quickModeType === 'RETURN' ? (
+              <button
+                type="button"
+                onClick={() => handleRecordQuickEntry('CASH')}
+                className="w-full py-3.5 rounded-xl bg-rose-600 hover:bg-rose-700 text-white font-extrabold text-sm shadow-sm flex items-center justify-center gap-2"
+              >
+                <RotateCcw className="w-4 h-4" /> Record Cash Return (Deducts Cash-in-Hand)
+              </button>
+            ) : (
+              <div className="grid grid-cols-4 gap-2 pt-1">
+                <button
+                  type="button"
+                  onClick={() => handleRecordQuickEntry('CASH')}
+                  className="flex flex-col items-center justify-center py-3 px-1 rounded-xl bg-emerald-600 hover:bg-emerald-700 active:scale-95 text-white font-bold shadow-sm transition"
+                >
+                  <Banknote className="w-5 h-5 mb-1" />
+                  <span className="text-xs">CASH</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => handleRecordQuickEntry('UPI')}
+                  className="flex flex-col items-center justify-center py-3 px-1 rounded-xl bg-sky-600 hover:bg-sky-700 active:scale-95 text-white font-bold shadow-sm transition"
+                >
+                  <Smartphone className="w-5 h-5 mb-1" />
+                  <span className="text-xs">UPI</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => handleRecordQuickEntry('CARD')}
+                  className="flex flex-col items-center justify-center py-3 px-1 rounded-xl bg-indigo-600 hover:bg-indigo-700 active:scale-95 text-white font-bold shadow-sm transition"
+                >
+                  <CreditCard className="w-5 h-5 mb-1" />
+                  <span className="text-xs">CARD</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => handleRecordQuickEntry('BANK')}
+                  className="flex flex-col items-center justify-center py-3 px-1 rounded-xl bg-purple-600 hover:bg-purple-700 active:scale-95 text-white font-bold shadow-sm transition"
+                >
+                  <Landmark className="w-5 h-5 mb-1" />
+                  <span className="text-xs">BANK</span>
+                </button>
+              </div>
+            )}
+          </div>
+
+          <div className="space-y-2">
+            <h2 className="text-xs font-bold uppercase tracking-wider text-slate-500 px-1">
+              Today&apos;s Counter Entries ({todayQuickList.length})
+            </h2>
+
+            {todayQuickList.length === 0 ? (
+              <div className="bg-white rounded-2xl p-6 text-center border border-dashed border-slate-300">
+                <Tag className="w-8 h-8 text-slate-300 mx-auto mb-2" />
+                <p className="text-sm font-semibold text-slate-600">
+                  No sales or returns recorded today
+                </p>
+              </div>
+            ) : (
+              <div className="space-y-2">
+                {todayQuickList.map((s) => {
+                  const isReturn = s.type === 'RETURN';
+                  return (
+                    <div
+                      key={s.id}
+                      className={`p-3 rounded-xl border flex items-center justify-between ${
+                        isReturn
+                          ? 'bg-rose-50/70 border-rose-200'
+                          : 'bg-white border-slate-200'
+                      }`}
+                    >
+                      <div className="min-w-0 pr-2">
+                        <div className="flex items-center gap-2">
+                          <span
+                            className={`font-extrabold ${
+                              isReturn ? 'text-rose-700' : 'text-slate-900'
+                            }`}
+                          >
+                            {isReturn ? '-' : ''}
+                            {formatINR(s.amount)}
+                          </span>
+                          <span
+                            className={`text-[10px] font-bold px-2 py-0.5 rounded-full ${
+                              isReturn
+                                ? 'bg-rose-200 text-rose-800'
+                                : s.payment_mode === 'CASH'
+                                ? 'bg-emerald-100 text-emerald-700'
+                                : s.payment_mode === 'UPI'
+                                ? 'bg-sky-100 text-sky-700'
+                                : s.payment_mode === 'CARD'
+                                ? 'bg-indigo-100 text-indigo-700'
+                                : 'bg-purple-100 text-purple-700'
+                            }`}
+                          >
+                            {isReturn ? 'CASH RETURN' : s.payment_mode}
+                          </span>
+                        </div>
+                        <p className="text-xs text-slate-600 truncate mt-0.5">
+                          {s.note}
+                        </p>
+                        <p className="text-[10px] text-slate-400">
+                          {formatDateTime(s.created_at)}
+                        </p>
+                      </div>
+
+                      <div className="flex items-center gap-1 shrink-0">
+                        <button
+                          onClick={() => setEditingSale({ ...s })}
+                          className="p-2 rounded-lg text-slate-500 hover:text-indigo-600 hover:bg-slate-100"
+                          title="Edit entry"
+                        >
+                          <Edit3 className="w-4 h-4" />
+                        </button>
+                        <button
+                          onClick={() => handleDeleteSale(s.id)}
+                          className="p-2 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50"
+                          title="Delete entry"
+                        >
+                          <Trash2 className="w-4 h-4" />
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        </main>
+      )}
+
+      {activeTab === 'credit' && (
+        <main className="p-4 space-y-4">
+          <div className="bg-amber-50 border border-amber-200 rounded-2xl p-3.5 flex items-center justify-between">
+            <div>
+              <p className="text-xs font-semibold text-amber-800">
+                Total Pending Credit
+              </p>
+              <p className="text-xl font-extrabold text-amber-950">
+                {formatINR(analytics.totalPendingCredit)}
+              </p>
+            </div>
+            <span className="text-xs font-bold bg-amber-200/70 text-amber-900 px-2.5 py-1 rounded-lg">
+              {creditors.filter((c) => c.total_due > 0).length} Active Buyers
+            </span>
+          </div>
+
+          <form
+            onSubmit={handleRecordCredit}
+            className="bg-white rounded-2xl p-4 border border-slate-200 shadow-sm space-y-3.5"
+          >
+            <h2 className="text-sm font-extrabold text-slate-900">
+              Record Credit Purchase (Udhaar)
+            </h2>
+
+            <div>
+              <label className="block text-xs font-semibold text-slate-600 mb-1">
+                Buyer Name *
+              </label>
+              <input
+                type="text"
+                value={creditName}
+                onChange={(e) => {
+                  setCreditName(e.target.value);
+                  setSelectedCreditorId(null);
+                }}
+                placeholder="Type buyer name..."
+                className="w-full px-3.5 py-2.5 text-sm bg-slate-50 border border-slate-200 rounded-xl focus:outline-none focus:border-amber-600"
+              />
+            </div>
+
+            {matchingCreditors.length > 0 && !selectedCreditorId && (
+              <div className="bg-indigo-50/70 border border-indigo-200 rounded-xl p-2.5 space-y-1.5">
+                <p className="text-[11px] font-bold text-indigo-800">
+                  Existing Credit Customer Found (Tap to select):
+                </p>
+                {matchingCreditors.slice(0, 3).map((c) => (
+                  <button
+                    key={c.id}
+                    type="button"
+                    onClick={() => handleSelectExistingCreditor(c)}
+                    className="w-full text-left bg-white hover:bg-indigo-50 p-2 rounded-lg border border-indigo-100 flex items-center justify-between"
+                  >
+                    <div>
+                      <p className="text-xs font-bold text-slate-900">{c.name}</p>
+                      <p className="text-[11px] text-slate-500">{c.phone}</p>
+                    </div>
+                    <span className="text-xs font-bold text-amber-700">
+                      Due: {formatINR(c.total_due)}
+                    </span>
+                  </button>
+                ))}
+              </div>
+            )}
+
+            {selectedCreditorId && (
+              <div className="flex items-center justify-between bg-emerald-50 border border-emerald-200 px-3 py-2 rounded-xl text-xs">
+                <span className="font-semibold text-emerald-800">
+                  Adding to existing customer ledger
+                </span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSelectedCreditorId(null);
+                    setCreditName('');
+                    setCreditPhone('');
+                  }}
+                  className="text-emerald-700 underline font-bold"
+                >
+                  Clear
+                </button>
+              </div>
+            )}
+
+            <div>
+              <label className="block text-xs font-semibold text-slate-600 mb-1">
+                Mobile Number (10 Digits) *
+              </label>
+              <input
+                type="tel"
+                inputMode="numeric"
+                maxLength={10}
+                value={creditPhone}
+                onChange={(e) => setCreditPhone(e.target.value.replace(/\D/g, ''))}
+                placeholder="98XXXXXXXX"
+                className="w-full px-3.5 py-2.5 text-sm bg-slate-50 border border-slate-200 rounded-xl focus:outline-none focus:border-amber-600"
+              />
+            </div>
+
+            <div>
+              <label className="block text-xs font-semibold text-slate-600 mb-1">
+                Credit Sale Amount (₹) *
+              </label>
+              <input
+                type="number"
+                inputMode="decimal"
+                value={creditAmount}
+                onChange={(e) => setCreditAmount(e.target.value)}
+                placeholder="0"
+                className="w-full px-3.5 py-3 text-2xl font-extrabold text-slate-900 bg-slate-50 border border-slate-200 rounded-xl focus:outline-none focus:border-amber-600"
+              />
+            </div>
+
+            <div>
+              <label className="block text-xs font-semibold text-slate-600 mb-1">
+                Garment / Bill Note
+              </label>
+              <input
+                type="text"
+                value={creditNote}
+                onChange={(e) => setCreditNote(e.target.value)}
+                placeholder="e.g., Bridal Suit + 2 Sarees"
+                className="w-full px-3.5 py-2.5 text-sm bg-slate-50 border border-slate-200 rounded-xl focus:outline-none focus:border-amber-600"
+              />
+            </div>
+
+            <button
+              type="submit"
+              className="w-full py-3.5 rounded-xl bg-amber-600 hover:bg-amber-700 text-white font-bold text-sm shadow-sm"
+            >
+              Save Credit & Update Customer Ledger
+            </button>
+          </form>
+        </main>
+      )}
+
+      {activeTab === 'ledgers' && !activeCreditor && (
+        <main className="p-4 space-y-3.5">
+          <div className="flex gap-2">
+            <div className="relative flex-1">
+              <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+              <input
+                type="text"
+                value={ledgerSearch}
+                onChange={(e) => setLedgerSearch(e.target.value)}
+                placeholder="Search buyer name or phone..."
+                className="w-full pl-9 pr-3 py-2.5 text-sm bg-white border border-slate-200 rounded-xl focus:outline-none focus:border-indigo-600"
+              />
+            </div>
+            <select
+              value={ledgerSort}
+              onChange={(e) => setLedgerSort(e.target.value)}
+              className="px-2.5 py-2 text-xs font-semibold bg-white border border-slate-200 rounded-xl text-slate-700"
+            >
+              <option value="due_desc">Highest Due</option>
+              <option value="recent">Recent</option>
+              <option value="name">A - Z</option>
+            </select>
+          </div>
+
+          {filteredCreditors.length === 0 ? (
+            <div className="bg-white rounded-2xl p-8 text-center border border-dashed border-slate-300">
+              <Users className="w-9 h-9 text-slate-300 mx-auto mb-2" />
+              <p className="text-sm font-semibold text-slate-600">
+                No customer ledgers yet
+              </p>
+            </div>
+          ) : (
+            <div className="space-y-2">
+              {filteredCreditors.map((c) => (
+                <button
+                  key={c.id}
+                  onClick={() => setActiveCreditorId(c.id)}
+                  className="w-full text-left bg-white hover:bg-slate-50 p-3.5 rounded-2xl border border-slate-200 flex items-center justify-between"
+                >
+                  <div>
+                    <p className="font-bold text-slate-900 text-sm">{c.name}</p>
+                    <p className="text-xs text-slate-500 mt-0.5">{c.phone}</p>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <div className="text-right">
+                      <span
+                        className={`font-extrabold text-sm block ${
+                          c.total_due > 0 ? 'text-rose-600' : 'text-emerald-600'
+                        }`}
+                      >
+                        {formatINR(c.total_due)}
+                      </span>
+                      <span className="text-[10px] text-slate-400">
+                        {c.total_due > 0 ? 'Pending' : 'Settled'}
+                      </span>
+                    </div>
+                    <ChevronRight className="w-4 h-4 text-slate-400" />
+                  </div>
+                </button>
+              ))}
+            </div>
+          )}
+        </main>
+      )}
+
+      {activeTab === 'ledgers' && activeCreditor && (
+        <main className="p-4 space-y-4">
+          <button
+            onClick={() => setActiveCreditorId(null)}
+            className="flex items-center gap-1 text-xs font-bold text-indigo-600"
+          >
+            <ArrowLeft className="w-4 h-4" /> Back to All Ledgers
+          </button>
+
+          <div className="bg-white rounded-2xl p-4 border border-slate-200 shadow-sm">
+            <div className="flex justify-between items-start">
+              <div>
+                <h2 className="text-lg font-extrabold text-slate-900">
+                  {activeCreditor.name}
+                </h2>
+                <p className="text-xs text-slate-500">{activeCreditor.phone}</p>
+              </div>
+              <div className="text-right">
+                <span className="text-[11px] text-slate-400 block">
+                  Net Pending Balance
+                </span>
+                <span
+                  className={`text-2xl font-extrabold ${
+                    activeCreditor.total_due > 0 ? 'text-rose-600' : 'text-emerald-600'
+                  }`}
+                >
+                  {formatINR(activeCreditor.total_due)}
+                </span>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-2 gap-2.5 mt-4">
+              <button
+                onClick={() => setShowPaymentModal(true)}
+                className="py-2.5 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold flex items-center justify-center gap-1.5"
+              >
+                <ArrowDownLeft className="w-4 h-4" /> Receive Payment
+              </button>
+
+              <a
+                href={`https://wa.me/91${activeCreditor.phone}?text=${encodeURIComponent(
+                  `Namaste ${activeCreditor.name}, gentle reminder from ${storeProfile.businessName} regarding your pending balance of ${formatINR(activeCreditor.total_due)}. Thank you!`
+                )}`}
+                target="_blank"
+                rel="noreferrer"
+                className="py-2.5 px-3 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold flex items-center justify-center gap-1.5"
+              >
+                <MessageCircle className="w-4 h-4 text-emerald-400" /> WhatsApp Reminder
+              </a>
+            </div>
+          </div>
+
+          <div className="space-y-2">
+            <h3 className="text-xs font-bold uppercase tracking-wider text-slate-500">
+              Passbook Entries ({activeCreditorEntries.length})
+            </h3>
+            {activeCreditorEntries.map((entry) => (
+              <div
+                key={entry.id}
+                className="bg-white p-3 rounded-xl border border-slate-200 flex items-center justify-between"
+              >
+                <div className="flex items-start gap-2.5">
+                  <div
+                    className={`p-2 rounded-lg mt-0.5 ${
+                      entry.type === 'CREDIT_GIVEN'
+                        ? 'bg-rose-50 text-rose-600'
+                        : 'bg-emerald-50 text-emerald-600'
+                    }`}
+                  >
+                    {entry.type === 'CREDIT_GIVEN' ? (
+                      <ArrowUpRight className="w-4 h-4" />
+                    ) : (
+                      <ArrowDownLeft className="w-4 h-4" />
+                    )}
+                  </div>
+                  <div>
+                    <p className="text-xs font-bold text-slate-800">{entry.note}</p>
+                    <p className="text-[11px] text-slate-400">
+                      {formatDateTime(entry.created_at)}
+                    </p>
+                  </div>
+                </div>
+                <div className="text-right">
+                  <span
+                    className={`text-sm font-extrabold block ${
+                      entry.type === 'CREDIT_GIVEN'
+                        ? 'text-rose-600'
+                        : 'text-emerald-600'
+                    }`}
+                  >
+                    {entry.type === 'CREDIT_GIVEN' ? '+' : '-'}
+                    {formatINR(entry.amount)}
+                  </span>
+                  <span className="text-[10px] text-slate-400">
+                    Bal: {formatINR(entry.balance_after)}
+                  </span>
+                </div>
+              </div>
+            ))}
+          </div>
+        </main>
+      )}
+
+      {activeTab === 'dashboard' && (
+        <main className="p-4 space-y-4">
+          <div className="grid grid-cols-2 gap-2.5">
+            <div className="bg-white p-3.5 rounded-2xl border border-slate-200">
+              <span className="text-[11px] font-semibold text-slate-500">
+                Net Cash-in-Hand
+              </span>
+              <p className="text-xl font-extrabold text-emerald-700 mt-0.5">
+                {formatINR(analytics.netCashInHandAllTime)}
+              </p>
+              <span className="text-[10px] text-slate-400">
+                After {formatINR(analytics.allCashReturns)} returns
+              </span>
+            </div>
+
+            <div className="bg-white p-3.5 rounded-2xl border border-slate-200">
+              <span className="text-[11px] font-semibold text-slate-500">
+                Total Credit Pending
+              </span>
+              <p className="text-xl font-extrabold text-rose-600 mt-0.5">
+                {formatINR(analytics.totalPendingCredit)}
+              </p>
+              <span className="text-[10px] text-slate-400">
+                Recovery: {analytics.recoveryRate}%
+              </span>
+            </div>
+          </div>
+
+          <div className="bg-white p-4 rounded-2xl border border-slate-200 shadow-sm space-y-3">
+            <div className="flex items-center justify-between gap-2">
+              <div>
+                <h2 className="text-sm font-extrabold text-slate-900 flex items-center gap-1.5">
+                  <Calendar className="w-4 h-4 text-rose-600" /> Day-Wise Sales Lookup
+                </h2>
+                <p className="text-[11px] text-slate-400">
+                  Pick any date to view full sales & returns
+                </p>
+              </div>
+              <input
+                type="date"
+                max={todayKey}
+                value={selectedDashboardDate}
+                onChange={(e) => setSelectedDashboardDate(e.target.value)}
+                className="px-2.5 py-1.5 text-xs font-bold bg-slate-100 border border-slate-200 rounded-xl text-slate-900"
+              />
+            </div>
+
+            <div className="bg-slate-900 text-white rounded-xl p-3.5 space-y-2.5">
+              <div className="flex justify-between items-baseline">
+                <span className="text-xs text-slate-400">
+                  Net Business ({selectedDashboardDate})
+                </span>
+                <span className="text-lg font-extrabold text-emerald-400">
+                  {formatINR(selectedDateDetails.netDayTotal)}
+                </span>
+              </div>
+
+              <div className="grid grid-cols-5 gap-1 pt-2 border-t border-slate-800 text-[10px]">
+                <div>
+                  <span className="text-slate-400 block">Net Cash</span>
+                  <span className="font-bold text-emerald-400">
+                    {formatINR(selectedDateDetails.netCashInHand)}
+                  </span>
+                </div>
+                <div>
+                  <span className="text-slate-400 block">UPI</span>
+                  <span className="font-bold text-sky-400">
+                    {formatINR(selectedDateDetails.upi)}
+                  </span>
+                </div>
+                <div>
+                  <span className="text-slate-400 block">Card</span>
+                  <span className="font-bold text-indigo-400">
+                    {formatINR(selectedDateDetails.card)}
+                  </span>
+                </div>
+                <div>
+                  <span className="text-slate-400 block">Bank</span>
+                  <span className="font-bold text-purple-400">
+                    {formatINR(selectedDateDetails.bank)}
+                  </span>
+                </div>
+                <div>
+                  <span className="text-slate-400 block">Credit</span>
+                  <span className="font-bold text-amber-400">
+                    {formatINR(selectedDateDetails.creditTotal)}
+                  </span>
+                </div>
+              </div>
+            </div>
+
+            {selectedDateDetails.transactions.length === 0 ? (
+              <p className="text-xs text-slate-400 text-center py-3">
+                No counter bills or quick sales on {selectedDashboardDate}.
+              </p>
+            ) : (
+              <div className="space-y-1.5 max-h-60 overflow-y-auto pr-1">
+                {selectedDateDetails.transactions.map((t) => {
+                  const isReturn = t.type === 'RETURN';
+                  return (
+                    <div
+                      key={t.id}
+                      className="p-2.5 rounded-xl bg-slate-50 border border-slate-100 flex items-center justify-between text-xs"
+                    >
+                      <div className="min-w-0 pr-2">
+                        <p className="font-bold text-slate-800 truncate">{t.note}</p>
+                        <p className="text-[10px] text-slate-400">
+                          {formatDateTime(t.created_at)} •{' '}
+                          {isReturn ? 'CASH RETURN' : t.payment_mode}
+                        </p>
+                      </div>
+                      <span
+                        className={`font-extrabold shrink-0 ${
+                          isReturn ? 'text-rose-600' : 'text-slate-900'
+                        }`}
+                      >
+                        {isReturn ? '-' : ''}
+                        {formatINR(t.amount)}
+                      </span>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+
+          <div className="bg-white p-4 rounded-2xl border border-slate-200 space-y-3">
+            <div className="flex items-center justify-between">
+              <h2 className="text-sm font-extrabold text-slate-900">
+                Sales Trend Graph
+              </h2>
+              <div className="flex bg-slate-100 p-0.5 rounded-lg text-xs font-bold">
+                <button
+                  onClick={() => setChartRange(7)}
+                  className={`px-2.5 py-1 rounded-md ${
+                    chartRange === 7 ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-500'
+                  }`}
+                >
+                  7D
+                </button>
+                <button
+                  onClick={() => setChartRange(14)}
+                  className={`px-2.5 py-1 rounded-md ${
+                    chartRange === 14 ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-500'
+                  }`}
+                >
+                  14D
+                </button>
+              </div>
+            </div>
+
+            <div className="h-32 flex items-end gap-1.5 pt-4 border-b border-slate-100">
+              {analytics.days.map((d) => {
+                const heightPct = Math.max(
+                  6,
+                  Math.round((d.total / analytics.maxDailyTotal) * 100)
+                );
+                return (
+                  <button
+                    key={d.key}
+                    onClick={() => setSelectedDashboardDate(d.key)}
+                    className="flex-1 flex flex-col items-center gap-1 focus:outline-none"
+                  >
+                    <div className="w-full h-24 flex items-end justify-center">
+                      <div
+                        style={{ height: `${heightPct}%` }}
+                        className={`w-full max-w-[22px] rounded-t-md ${
+                          selectedDashboardDate === d.key
+                            ? 'bg-rose-600'
+                            : d.total > 0
+                            ? 'bg-emerald-500'
+                            : 'bg-slate-200'
+                        }`}
+                      />
+                    </div>
+                    <span className="text-[9px] text-slate-400">
+                      {d.label.split(' ')[0]}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          <div className="bg-white p-4 rounded-2xl border border-slate-200 space-y-3">
+            <h2 className="text-sm font-extrabold text-slate-900">
+              Creditors Graph & Explanation
+            </h2>
+
+            {analytics.top5Debtors.length === 0 ? (
+              <p className="text-xs text-slate-400">No pending customer credit yet.</p>
+            ) : (
+              <div className="space-y-2">
+                {analytics.top5Debtors.map((c) => {
+                  const widthPct = Math.max(
+                    8,
+                    Math.round((c.total_due / analytics.maxDebtorDue) * 100)
+                  );
+                  return (
+                    <div key={c.id} className="space-y-1">
+                      <div className="flex justify-between text-xs">
+                        <span className="font-bold text-slate-800">{c.name}</span>
+                        <span className="font-extrabold text-rose-600">
+                          {formatINR(c.total_due)}
+                        </span>
+                      </div>
+                      <div className="w-full h-2 bg-slate-100 rounded-full overflow-hidden">
+                        <div
+                          style={{ width: `${widthPct}%` }}
+                          className="h-full bg-amber-500 rounded-full"
+                        />
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+
+            <div className="bg-indigo-50 border border-indigo-100 rounded-xl p-3 space-y-1">
+              {analytics.explanationSentences.map((sentence, i) => (
+                <p key={i} className="text-xs text-indigo-950 leading-relaxed">
+                  • {sentence}
+                </p>
+              ))}
+            </div>
+          </div>
+        </main>
+      )}
+
+      {editingSale && (
+        <div className="fixed inset-0 z-40 bg-black/50 flex items-end sm:items-center justify-center p-4 no-print">
+          <form
+            onSubmit={handleSaveEditedSale}
+            className="bg-white w-full max-w-sm rounded-2xl p-5 space-y-3.5 shadow-2xl"
+          >
+            <h3 className="text-base font-extrabold text-slate-900">
+              Edit {editingSale.type === 'RETURN' ? 'Cash Return' : 'Quick Sale'} Entry
+            </h3>
+
+            <div>
+              <label className="block text-xs font-semibold text-slate-600 mb-1">
+                Amount (₹)
+              </label>
+              <input
+                type="number"
+                inputMode="decimal"
+                value={editingSale.amount}
+                onChange={(e) =>
+                  setEditingSale({ ...editingSale, amount: e.target.value })
+                }
+                className="w-full px-3.5 py-2.5 text-xl font-extrabold bg-slate-50 border border-slate-200 rounded-xl"
+                autoFocus
+              />
+            </div>
+
+            {editingSale.type !== 'RETURN' && (
+              <div>
+                <label className="block text-xs font-semibold text-slate-600 mb-1">
+                  Payment Mode
+                </label>
+                <div className="grid grid-cols-4 gap-1.5">
+                  {['CASH', 'UPI', 'CARD', 'BANK'].map((m) => (
+                    <button
+                      key={m}
+                      type="button"
+                      onClick={() =>
+                        setEditingSale({ ...editingSale, payment_mode: m })
+                      }
+                      className={`py-2 rounded-lg text-xs font-bold border ${
+                        editingSale.payment_mode === m
+                          ? 'bg-slate-900 text-white border-slate-900'
+                          : 'bg-slate-50 text-slate-700 border-slate-200'
+                      }`}
+                    >
+                      {m}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            <div>
+              <label className="block text-xs font-semibold text-slate-600 mb-1">
+                Product / Note
+              </label>
+              <input
+                type="text"
+                value={editingSale.note}
+                onChange={(e) =>
+                  setEditingSale({ ...editingSale, note: e.target.value })
+                }
+                className="w-full px-3.5 py-2.5 text-sm bg-slate-50 border border-slate-200 rounded-xl"
+              />
+            </div>
+
+            <div className="flex gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => setEditingSale(null)}
+                className="flex-1 py-2.5 rounded-xl bg-slate-100 text-slate-700 text-xs font-bold"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                className="flex-1 py-2.5 rounded-xl bg-indigo-600 text-white text-xs font-bold"
+              >
+                Update Entry
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {showPaymentModal && activeCreditor && (
+        <div className="fixed inset-0 z-40 bg-black/50 flex items-end sm:items-center justify-center p-4 no-print">
+          <form
+            onSubmit={handleRecordRepayment}
+            className="bg-white w-full max-w-sm rounded-2xl p-5 space-y-4 shadow-2xl"
+          >
+            <h3 className="text-base font-extrabold text-slate-900">
+              Record Payment from {activeCreditor.name}
+            </h3>
+            <p className="text-xs text-slate-500">
+              Current Due: <strong>{formatINR(activeCreditor.total_due)}</strong>
+            </p>
+            <input
+              type="number"
+              inputMode="decimal"
+              value={paymentAmount}
+              onChange={(e) => setPaymentAmount(e.target.value)}
+              placeholder="Amount Received (₹)"
+              className="w-full px-3.5 py-3 text-xl font-bold bg-slate-50 border border-slate-200 rounded-xl"
+              autoFocus
+            />
+            <input
+              type="text"
+              value={paymentNote}
+              onChange={(e) => setPaymentNote(e.target.value)}
+              placeholder="Mode / Note (e.g., Cash Jama, UPI)"
+              className="w-full px-3.5 py-2.5 text-sm bg-slate-50 border border-slate-200 rounded-xl"
+            />
+            <div className="flex gap-2">
+              <button
+                type="button"
+                onClick={() => setShowPaymentModal(false)}
+                className="flex-1 py-2.5 rounded-xl bg-slate-100 text-slate-700 text-xs font-bold"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                className="flex-1 py-2.5 rounded-xl bg-emerald-600 text-white text-xs font-bold"
+              >
+                Save Payment
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {showBackupModal && (
+        <div className="fixed inset-0 z-40 bg-black/50 flex items-end sm:items-center justify-center p-4 no-print">
+          <div className="bg-white w-full max-w-sm rounded-2xl p-5 space-y-4 shadow-2xl max-h-[85vh] overflow-y-auto">
+            <div className="flex justify-between items-center">
+              <h3 className="text-base font-extrabold text-slate-900">
+                Device Backup & Security
+              </h3>
+              <button
+                onClick={() => setShowBackupModal(false)}
+                className="text-xs font-bold text-slate-500 px-2 py-1"
+              >
+                Close
+              </button>
+            </div>
+
+            <div className="bg-emerald-50 border border-emerald-200 rounded-xl p-3 text-xs text-emerald-900 space-y-1">
+              <p className="font-bold flex items-center gap-1.5">
+                <ShieldCheck className="w-4 h-4 text-emerald-600" /> Native Storage Export Fixed
+              </p>
+              <p>
+                Files are saved directly to <strong>Internal Storage → Documents</strong> and open the Android Share Sheet so you can save to Downloads, Drive, or WhatsApp.
+              </p>
+            </div>
+
+            <div className="space-y-2">
+              <button
+                onClick={handleExportJSON}
+                className="w-full py-2.5 px-3 rounded-xl bg-indigo-600 text-white text-xs font-bold flex items-center justify-center gap-2"
+              >
+                <Download className="w-4 h-4" /> Save & Share Full Backup (.JSON)
+              </button>
+              <button
+                onClick={handleExportCSV}
+                className="w-full py-2.5 px-3 rounded-xl bg-emerald-600 text-white text-xs font-bold flex items-center justify-center gap-2"
+              >
+                <Download className="w-4 h-4" /> Export Sales & Ledgers (.CSV)
+              </button>
+
+              <label className="w-full py-2.5 px-3 rounded-xl border border-dashed border-slate-300 text-slate-700 text-xs font-bold flex items-center justify-center gap-2 cursor-pointer hover:bg-slate-50">
+                <Upload className="w-4 h-4" /> Restore from Backup (.JSON)
+                <input
+                  type="file"
+                  accept=".json"
+                  onChange={handleImportJSON}
+                  className="hidden"
+                />
+              </label>
+              {lastBackup && (
+                <p className="text-[11px] text-slate-400 text-center">
+                  Last backup: {formatDateTime(lastBackup)}
+                </p>
+              )}
+            </div>
+
+            <div className="pt-3 border-t border-slate-200 space-y-2">
+              <p className="text-xs font-bold text-slate-700 flex items-center gap-1.5">
+                <Lock className="w-3.5 h-3.5" /> App Lock PIN Protection
+              </p>
+              {savedPin ? (
+                <div className="flex items-center justify-between bg-slate-50 p-2.5 rounded-xl">
+                  <span className="text-xs font-semibold text-emerald-700">
+                    4-Digit PIN Active
+                  </span>
+                  <button
+                    onClick={handleRemovePin}
+                    className="text-xs font-bold text-rose-600"
+                  >
+                    Remove PIN
+                  </button>
+                </div>
+              ) : (
+                <div className="flex gap-2">
+                  <input
+                    type="password"
+                    inputMode="numeric"
+                    maxLength={4}
+                    value={newPinInput}
+                    onChange={(e) =>
+                      setNewPinInput(e.target.value.replace(/\D/g, ''))
+                    }
+                    placeholder="Set 4-digit PIN"
+                    className="flex-1 px-3 py-2 text-xs bg-slate-50 border border-slate-200 rounded-xl"
+                  />
+                  <button
+                    onClick={handleSavePin}
+                    className="px-3.5 py-2 rounded-xl bg-slate-900 text-white text-xs font-bold"
+                  >
+                    Enable
+                  </button>
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      <nav className="fixed bottom-0 left-1/2 -translate-x-1/2 w-full max-w-md bg-white border-t border-slate-200 grid grid-cols-5 py-2 px-0.5 z-30 no-print">
+        <button
+          onClick={() => setActiveTab('bill')}
+          className={`flex flex-col items-center py-1 rounded-xl ${
+            activeTab === 'bill' ? 'text-rose-600' : 'text-slate-400'
+          }`}
+        >
+          <Receipt className="w-5 h-5" />
+          <span className="text-[10px] font-bold mt-0.5">Bill Print</span>
+        </button>
+
+        <button
+          onClick={() => setActiveTab('sale')}
+          className={`flex flex-col items-center py-1 rounded-xl ${
+            activeTab === 'sale' ? 'text-indigo-600' : 'text-slate-400'
+          }`}
+        >
+          <IndianRupee className="w-5 h-5" />
+          <span className="text-[10px] font-bold mt-0.5">Quick Sale</span>
+        </button>
+
+        <button
+          onClick={() => setActiveTab('credit')}
+          className={`flex flex-col items-center py-1 rounded-xl ${
+            activeTab === 'credit' ? 'text-amber-600' : 'text-slate-400'
+          }`}
+        >
+          <PlusCircle className="w-5 h-5" />
+          <span className="text-[10px] font-bold mt-0.5">Credit</span>
+        </button>
+
+        <button
+          onClick={() => {
+            setActiveTab('ledgers');
+            setActiveCreditorId(null);
+          }}
+          className={`flex flex-col items-center py-1 rounded-xl ${
+            activeTab === 'ledgers' ? 'text-indigo-600' : 'text-slate-400'
+          }`}
+        >
+          <Users className="w-5 h-5" />
+          <span className="text-[10px] font-bold mt-0.5">Ledgers</span>
+        </button>
+
+        <button
+          onClick={() => setActiveTab('dashboard')}
+          className={`flex flex-col items-center py-1 rounded-xl ${
+            activeTab === 'dashboard' ? 'text-indigo-600' : 'text-slate-400'
+          }`}
+        >
+          <BarChart3 className="w-5 h-5" />
+          <span className="text-[10px] font-bold mt-0.5">Dashboard</span>
+        </button>
+      </nav>
+    </div>
+  );
+}
