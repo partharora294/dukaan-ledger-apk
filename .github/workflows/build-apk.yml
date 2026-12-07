@@ -1,4 +1,4 @@
-name: Build Clean Android APK
+name: Build Chunari Ethnic Store APK
 on:
   push:
     branches: [ main ]
@@ -16,7 +16,6 @@ jobs:
         with:
           distribution: 'temurin'
           java-version: '17'
-      - uses: android-actions/setup-android@v3
       - name: Install dependencies and build web bundle
         run: |
           npm install --legacy-peer-deps
@@ -29,5 +28,5 @@ jobs:
       - name: Upload APK Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: DukaanLedger-Clothing-APK
+          name: Chunari-The-Ethnic-Store-APK
           path: android/app/build/outputs/apk/debug/app-debug.apk
