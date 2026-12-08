@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useMemo } from 'react';
+import QRCode from 'qrcode';
 import { Filesystem, Directory, Encoding } from '@capacitor/filesystem';
 import { Share } from '@capacitor/share';
 import {
@@ -31,7 +32,8 @@ import {
   Calendar,
   Plus,
   X,
-  Contact
+  Contact,
+  QrCode
 } from 'lucide-react';
 
 const STORAGE_KEYS = {
@@ -40,13 +42,14 @@ const STORAGE_KEYS = {
   CREDITORS: 'chunari_store_creditors_v2',
   LEDGER: 'chunari_store_ledger_v2',
   BILL_CUSTOMERS: 'chunari_bill_customers_v3',
-  BILL_SEQ: 'chunari_bill_seq_v2',
+  FY_BILL_STATE: 'chunari_fy_bill_state_v4',
   PIN: 'chunari_store_pin_v2',
   LAST_BACKUP: 'chunari_last_backup_v2'
 };
 
 const PRODUCT_PRESETS = ['Suit', 'Saree', 'Dress'];
 const DISCOUNT_PRESETS = [0, 20, 25, 30];
+const PAYMENT_MODES = ['CASH', 'UPI', 'CARD', 'BANK'];
 
 const formatINR = (num) => {
   const val = Number(num) || 0;
@@ -74,10 +77,22 @@ const getLocalDateKey = (dateObj = new Date()) => {
   return `${year}-${month}-${day}`;
 };
 
+// Indian Financial Year helper (April 1 to March 31) -> e.g. "26-27"
+const getFinancialYearCode = (dateObj = new Date()) => {
+  const year = dateObj.getFullYear();
+  const month = dateObj.getMonth(); // 0 = Jan, 3 = April
+  const startYear = month >= 3 ? year : year - 1;
+  const endYearShort = String((startYear + 1) % 100).padStart(2, '0');
+  const startYearShort = String(startYear % 100).padStart(2, '0');
+  return `${startYearShort}-${endYearShort}`;
+};
+
 export default function App() {
+  // Store Profile (Name, Address, Contact 1, Contact 2, GSTIN, Location QR URL, Review QR URL)
   const [storeProfile, setStoreProfile] = useState(() => {
     try {
-      return JSON.parse(localStorage.getItem(STORAGE_KEYS.PROFILE)) || null;
+      const saved = JSON.parse(localStorage.getItem(STORAGE_KEYS.PROFILE));
+      return saved ? { contact2: '', locationQrUrl: '', reviewQrUrl: '', ...saved } : null;
     } catch {
       return null;
     }
@@ -87,9 +102,16 @@ export default function App() {
     businessName: 'Chunari The Ethnic Store',
     address: '',
     contact: '',
-    gstin: ''
+    contact2: '',
+    gstin: '',
+    locationQrUrl: '',
+    reviewQrUrl: ''
   });
   const [isEditingProfile, setIsEditingProfile] = useState(false);
+
+  // Offline QR Data URLs generated locally via `qrcode` package
+  const [locationQrDataUrl, setLocationQrDataUrl] = useState('');
+  const [reviewQrDataUrl, setReviewQrDataUrl] = useState('');
 
   const [sales, setSales] = useState(() => {
     try {
@@ -115,7 +137,6 @@ export default function App() {
     }
   });
 
-  // Dedicated Directory of Billing Customers (Name + 10-digit Phone)
   const [billCustomers, setBillCustomers] = useState(() => {
     try {
       return JSON.parse(localStorage.getItem(STORAGE_KEYS.BILL_CUSTOMERS)) || [];
@@ -124,8 +145,20 @@ export default function App() {
     }
   });
 
-  const [billSeq, setBillSeq] = useState(() => {
-    return parseInt(localStorage.getItem(STORAGE_KEYS.BILL_SEQ) || '1', 10);
+  // Financial Year Invoice Sequence State (Automatically resets to 1 on April 1)
+  const [fyBillState, setFyBillState] = useState(() => {
+    const currentFy = getFinancialYearCode();
+    try {
+      const saved = JSON.parse(localStorage.getItem(STORAGE_KEYS.FY_BILL_STATE));
+      if (saved && saved.fy === currentFy && typeof saved.seq === 'number') {
+        return saved;
+      }
+      // Migrate old bill sequence if still in current FY
+      const legacySeq = parseInt(localStorage.getItem('chunari_bill_seq_v2') || '1', 10);
+      return { fy: currentFy, seq: legacySeq > 0 ? legacySeq : 1 };
+    } catch {
+      return { fy: currentFy, seq: 1 };
+    }
   });
 
   const [savedPin, setSavedPin] = useState(() => localStorage.getItem(STORAGE_KEYS.PIN) || '');
@@ -164,11 +197,12 @@ export default function App() {
   const [creditNote, setCreditNote] = useState('');
   const [selectedCreditorId, setSelectedCreditorId] = useState(null);
 
-  // TAB 4: CUSTOMER LEDGERS STATE
+  // TAB 4: CUSTOMER LEDGERS & REPAYMENT MODE STATE
   const [ledgerSearch, setLedgerSearch] = useState('');
   const [ledgerSort, setLedgerSort] = useState('due_desc');
   const [activeCreditorId, setActiveCreditorId] = useState(null);
   const [paymentAmount, setPaymentAmount] = useState('');
+  const [paymentMode, setPaymentMode] = useState('CASH');
   const [paymentNote, setPaymentNote] = useState('');
   const [showPaymentModal, setShowPaymentModal] = useState(false);
 
@@ -176,6 +210,7 @@ export default function App() {
   const [chartRange, setChartRange] = useState(7);
   const [selectedDashboardDate, setSelectedDashboardDate] = useState(() => getLocalDateKey());
 
+  // Sync Data to On-Device Storage
   useEffect(() => {
     localStorage.setItem(STORAGE_KEYS.SALES, JSON.stringify(sales));
   }, [sales]);
@@ -193,8 +228,8 @@ export default function App() {
   }, [billCustomers]);
 
   useEffect(() => {
-    localStorage.setItem(STORAGE_KEYS.BILL_SEQ, String(billSeq));
-  }, [billSeq]);
+    localStorage.setItem(STORAGE_KEYS.FY_BILL_STATE, JSON.stringify(fyBillState));
+  }, [fyBillState]);
 
   useEffect(() => {
     if (navigator.storage && navigator.storage.persist) {
@@ -202,27 +237,71 @@ export default function App() {
     }
   }, []);
 
+  // Generate High-Contrast Monochrome QR Codes Locally Whenever Profile Changes
+  useEffect(() => {
+    if (!storeProfile) return;
+    if (storeProfile.locationQrUrl && storeProfile.locationQrUrl.trim()) {
+      QRCode.toDataURL(storeProfile.locationQrUrl.trim(), {
+        width: 140,
+        margin: 1,
+        errorCorrectionLevel: 'M',
+        color: { dark: '#000000', light: '#ffffff' }
+      })
+        .then((url) => setLocationQrDataUrl(url))
+        .catch(() => setLocationQrDataUrl(''));
+    } else {
+      setLocationQrDataUrl('');
+    }
+
+    if (storeProfile.reviewQrUrl && storeProfile.reviewQrUrl.trim()) {
+      QRCode.toDataURL(storeProfile.reviewQrUrl.trim(), {
+        width: 140,
+        margin: 1,
+        errorCorrectionLevel: 'M',
+        color: { dark: '#000000', light: '#ffffff' }
+      })
+        .then((url) => setReviewQrDataUrl(url))
+        .catch(() => setReviewQrDataUrl(''));
+    } else {
+      setReviewQrDataUrl('');
+    }
+  }, [storeProfile]);
+
   const triggerToast = (msg, type = 'success') => {
     setToast({ msg, type });
     setTimeout(() => setToast(null), 2800);
   };
 
+  // Helper to get active Financial Year sequence (auto-resets to 1 on April 1)
+  const getActiveFyAndSeq = () => {
+    const currentFy = getFinancialYearCode();
+    if (fyBillState.fy !== currentFy) {
+      return { fy: currentFy, seq: 1 };
+    }
+    return fyBillState;
+  };
+
+  const activeFyInfo = getActiveFyAndSeq();
+
   const handleSaveStoreProfile = (e) => {
     e.preventDefault();
     if (!setupForm.businessName.trim() || !setupForm.address.trim() || !setupForm.contact.trim()) {
-      triggerToast('Enter Business Name, Address & Contact No.', 'error');
+      triggerToast('Enter Business Name, Address & Primary Contact No.', 'error');
       return;
     }
     const cleanProfile = {
       businessName: setupForm.businessName.trim(),
       address: setupForm.address.trim(),
       contact: setupForm.contact.trim(),
-      gstin: setupForm.gstin.trim().toUpperCase()
+      contact2: (setupForm.contact2 || '').trim(),
+      gstin: (setupForm.gstin || '').trim().toUpperCase(),
+      locationQrUrl: (setupForm.locationQrUrl || '').trim(),
+      reviewQrUrl: (setupForm.reviewQrUrl || '').trim()
     };
     localStorage.setItem(STORAGE_KEYS.PROFILE, JSON.stringify(cleanProfile));
     setStoreProfile(cleanProfile);
     setIsEditingProfile(false);
-    triggerToast('Store receipt details saved');
+    triggerToast('Store details & QR links saved');
   };
 
   const handleUnlock = (e) => {
@@ -238,7 +317,7 @@ export default function App() {
   };
 
   // ==========================================
-  // 1. THERMAL RECEIPT BILLING LOGIC (58MM / 32-COL ALIGNED)
+  // 1. THERMAL RECEIPT BILLING LOGIC (FY RESET + QRs + 2 PHONES)
   // ==========================================
   const handleAddBillItem = (e) => {
     e.preventDefault();
@@ -297,11 +376,12 @@ export default function App() {
       return;
     }
 
-    const nowIso = new Date().toISOString();
-    const invoiceNo = `INV-${new Date().getFullYear()}-${String(billSeq).padStart(4, '0')}`;
+    const nowObj = new Date();
+    const nowIso = nowObj.toISOString();
+    const { fy, seq } = getActiveFyAndSeq();
+    const invoiceNo = `INV-${fy}-${String(seq).padStart(4, '0')}`;
 
-    // Save to Customer Contacts Directory ONLY when BOTH Name AND 10-digit Phone are entered
-    // Deduplicate: do NOT create double entry if BOTH Name (case-insensitive) AND Phone match existing record
+    // Save to Customer Contacts CSV Directory if BOTH Name & 10-Digit Phone are provided (deduplicated)
     let customerSavedMsg = '';
     if (cleanCustName && cleanCustPhone.length === 10) {
       const exactMatchExists = billCustomers.some(
@@ -318,7 +398,7 @@ export default function App() {
           added_at: nowIso
         };
         setBillCustomers((prev) => [newContact, ...prev]);
-        customerSavedMsg = ' • Customer saved';
+        customerSavedMsg = ' • Contact saved';
       }
     }
 
@@ -347,7 +427,7 @@ export default function App() {
     };
 
     setSales((prev) => [saleRecord, ...prev]);
-    setBillSeq((prev) => prev + 1);
+    setFyBillState({ fy, seq: seq + 1 });
     setGeneratedReceipt(receiptObj);
     setBillItems([]);
     setDiscountPercent(0);
@@ -356,7 +436,7 @@ export default function App() {
     triggerToast(`Bill ${invoiceNo} generated${customerSavedMsg}`);
   };
 
-  // Center helper ONLY for Business Name on 32-column 58mm paper
+  // Center helper ONLY for Business Name
   const centerBusinessName = (text, width = 32) => {
     const clean = String(text || '').trim();
     if (!clean) return '';
@@ -365,7 +445,7 @@ export default function App() {
     return ' '.repeat(pad) + clean;
   };
 
-  // Strict 32-column fixed-width alignment for ITEM (16) + QTY (5) + AMOUNT (11) = 32 chars
+  // 32-column fixed alignment: ITEM (16) + QTY (5) + AMOUNT (11)
   const formatReceiptItemRow = (it) => {
     const nameStr = String(it.name || '').slice(0, 15).padEnd(16, ' ');
     const qtyStr = String(it.qty).padStart(4, ' ') + ' ';
@@ -378,14 +458,16 @@ export default function App() {
   const buildEscPosTextReceipt = (r) => {
     const line = '--------------------------------';
     const doubleLine = '================================';
-    // Columns: ITEM (16 chars) + QTY (5 chars) + AMOUNT (11 chars) = 32 chars total
     const tableHeader = 'ITEM             QTY      AMOUNT';
     const itemsText = r.items.map(formatReceiptItemRow).join('\n');
+    const phonesLine = storeProfile.contact2
+      ? `Ph: ${storeProfile.contact} / ${storeProfile.contact2}`
+      : `Ph: ${storeProfile.contact}`;
 
     return [
       centerBusinessName(storeProfile.businessName.toUpperCase()),
       storeProfile.address,
-      `Ph: ${storeProfile.contact}`,
+      phonesLine,
       storeProfile.gstin ? `GSTIN: ${storeProfile.gstin}` : '',
       doubleLine,
       `BILL NO: ${r.invoiceNo}`,
@@ -407,16 +489,19 @@ export default function App() {
       doubleLine,
       'Thank you for shopping with us!',
       'Visit Again!',
+      storeProfile.reviewQrUrl ? 'Loved shopping with us? Please leave a Google review!' : '',
       '\n\n'
     ]
       .filter(Boolean)
       .join('\n');
   };
 
+  // Thermal Print via System Print (renders HTML + actual QR images on 58mm roll)
   const handlePrintThermal = () => {
     window.print();
   };
 
+  // Share as Image/Print or Text for RawBT
   const handleSendToPrinterApp = async () => {
     if (!generatedReceipt) return;
     const rawText = buildEscPosTextReceipt(generatedReceipt);
@@ -500,7 +585,7 @@ export default function App() {
   };
 
   // ==========================================
-  // 3. CREDIT (UDHAAR) & CUSTOMER LEDGER LOGIC
+  // 3. CREDIT (UDHAAR) & CREDIT REPAYMENT -> QUICK SALE + CASH FLOW SYNC
   // ==========================================
   const matchingCreditors = useMemo(() => {
     const qName = creditName.trim().toLowerCase();
@@ -589,6 +674,10 @@ export default function App() {
     triggerToast(`Ledger updated for ${name} (+${formatINR(amt)})`);
   };
 
+  // When a credit customer returns/repays credit:
+  // 1) Deducts from their creditor ledger
+  // 2) Records payment mode (CASH, UPI, CARD, BANK)
+  // 3) Automatically adds to Quick Sale & Cash Flow / Digital inflow for that day!
   const handleRecordRepayment = (e) => {
     e.preventDefault();
     const amt = parseFloat(paymentAmount);
@@ -601,7 +690,12 @@ export default function App() {
 
     const now = new Date().toISOString();
     const updatedDue = Math.max(0, creditor.total_due - amt);
+    const customNote = paymentNote.trim();
+    const formattedLedgerNote = customNote
+      ? `Payment Received (${paymentMode}) - ${customNote}`
+      : `Payment Received (${paymentMode})`;
 
+    // 1. Update Creditor Balance
     setCreditors((prev) =>
       prev.map((c) =>
         c.id === creditor.id
@@ -610,25 +704,39 @@ export default function App() {
       )
     );
 
-    const entry = {
+    // 2. Append to Customer Passbook Ledger
+    const ledgerEntry = {
       id: 'led_' + Date.now(),
       creditor_id: creditor.id,
       type: 'PAYMENT_RECEIVED',
+      payment_mode: paymentMode,
       amount: amt,
       balance_after: updatedDue,
-      note: paymentNote.trim() || 'Payment Received (Jama)',
+      note: formattedLedgerNote,
       created_at: now
     };
+    setLedgerEntries((prev) => [ledgerEntry, ...prev]);
 
-    setLedgerEntries((prev) => [entry, ...prev]);
+    // 3. Record into Sales / Cash Flow Register so it shows in Quick Sale & adds to Cash-in-Hand / UPI / Card / Bank
+    const quickSaleReceiptEntry = {
+      id: 'sale_cred_' + Date.now(),
+      type: 'CREDIT_RECEIPT',
+      amount: amt,
+      payment_mode: paymentMode,
+      note: `Credit Payment Receipt: ${creditor.name}${customNote ? ` (${customNote})` : ''}`,
+      created_at: now
+    };
+    setSales((prev) => [quickSaleReceiptEntry, ...prev]);
+
     setPaymentAmount('');
     setPaymentNote('');
+    setPaymentMode('CASH');
     setShowPaymentModal(false);
-    triggerToast(`Received ${formatINR(amt)} from ${creditor.name}`);
+    triggerToast(`Received ${formatINR(amt)} (${paymentMode}) & added to Quick Sale`);
   };
 
   // ==========================================
-  // 4. NATIVE ANDROID FILESYSTEM & SHARE BACKUP + SEPARATE CUSTOMER CSV
+  // 4. NATIVE ANDROID FILESYSTEM & SHARE BACKUP + CUSTOMER CONTACTS CSV
   // ==========================================
   const saveAndShareNativeFile = async (filename, content, mimeType) => {
     try {
@@ -666,6 +774,7 @@ export default function App() {
         app: 'Chunari-The-Ethnic-Store',
         exported_at: new Date().toISOString(),
         storeProfile,
+        fyBillState,
         sales,
         creditors,
         ledgerEntries,
@@ -686,7 +795,7 @@ export default function App() {
     const filename = `Chunari_Sales_and_Ledgers_${dateStr}.csv`;
 
     const lines = [
-      ['=== SALES & RETURNS REGISTER ==='],
+      ['=== SALES, CREDIT RECEIPTS & RETURNS REGISTER ==='],
       ['Date & Time', 'Entry Type', 'Payment Mode', 'Amount (INR)', 'Details']
     ];
 
@@ -717,7 +826,6 @@ export default function App() {
     await saveAndShareNativeFile(filename, csvString, 'text/csv;charset=utf-8;');
   };
 
-  // Dedicated Separate CSV File for Billing Customers (Name + 10-Digit Phone Number)
   const handleExportCustomersCSV = async () => {
     if (billCustomers.length === 0) {
       triggerToast('No customer contacts saved from bills yet', 'error');
@@ -760,9 +868,18 @@ export default function App() {
           if (Array.isArray(parsed.billCustomers)) {
             setBillCustomers(parsed.billCustomers);
           }
+          if (parsed.fyBillState) {
+            setFyBillState(parsed.fyBillState);
+          }
           if (parsed.storeProfile) {
-            localStorage.setItem(STORAGE_KEYS.PROFILE, JSON.stringify(parsed.storeProfile));
-            setStoreProfile(parsed.storeProfile);
+            const restoredProfile = {
+              contact2: '',
+              locationQrUrl: '',
+              reviewQrUrl: '',
+              ...parsed.storeProfile
+            };
+            localStorage.setItem(STORAGE_KEYS.PROFILE, JSON.stringify(restoredProfile));
+            setStoreProfile(restoredProfile);
           }
           triggerToast('Database restored successfully');
           setShowBackupModal(false);
@@ -811,6 +928,7 @@ export default function App() {
         getLocalDateKey(new Date(l.created_at)) === selectedDashboardDate
     );
 
+    // Includes both direct CASH sales AND CASH credit repayments
     const grossCash = dayTransactions
       .filter((s) => s.type !== 'RETURN' && s.payment_mode === 'CASH')
       .reduce((acc, s) => acc + s.amount, 0);
@@ -852,6 +970,7 @@ export default function App() {
   const analytics = useMemo(() => {
     const totalPendingCredit = creditors.reduce((acc, c) => acc + c.total_due, 0);
 
+    // Net Cash-in-Hand includes Cash Sales + Cash Credit Repayments - Cash Returns
     const allGrossCash = sales
       .filter((s) => s.type !== 'RETURN' && s.payment_mode === 'CASH')
       .reduce((acc, s) => acc + s.amount, 0);
@@ -967,23 +1086,26 @@ export default function App() {
     return list;
   }, [creditors, ledgerSearch, ledgerSort]);
 
+  // ==========================================
+  // STORE SETUP SCREEN (NAME, ADDRESS, 2 PHONES, GSTIN, LOCATION QR, REVIEW QR)
+  // ==========================================
   if (!storeProfile || isEditingProfile) {
     return (
-      <div className="min-h-screen bg-slate-900 text-white flex flex-col justify-center p-5 max-w-md mx-auto">
-        <div className="bg-slate-800 border border-slate-700 rounded-3xl p-6 space-y-5 shadow-2xl">
+      <div className="min-h-screen bg-slate-900 text-white flex flex-col justify-center p-4 max-w-md mx-auto">
+        <div className="bg-slate-800 border border-slate-700 rounded-3xl p-5 space-y-4 shadow-2xl my-4">
           <div>
             <span className="text-[11px] font-bold uppercase tracking-wider text-rose-400">
-              Store Receipt Setup
+              Store Receipt & QR Setup
             </span>
-            <h1 className="text-2xl font-extrabold text-white mt-0.5">
+            <h1 className="text-xl font-extrabold text-white mt-0.5">
               Chunari The Ethnic Store
             </h1>
-            <p className="text-xs text-slate-400 mt-1">
-              These details will print automatically at the top of every 58mm thermal receipt bill.
+            <p className="text-xs text-slate-400 mt-0.5">
+              Configure your receipt header, phone numbers, and QR codes.
             </p>
           </div>
 
-          <form onSubmit={handleSaveStoreProfile} className="space-y-3.5">
+          <form onSubmit={handleSaveStoreProfile} className="space-y-3">
             <div>
               <label className="block text-xs font-semibold text-slate-300 mb-1">
                 Business / Shop Name *
@@ -1009,24 +1131,40 @@ export default function App() {
                 onChange={(e) =>
                   setSetupForm({ ...setupForm, address: e.target.value })
                 }
-                placeholder="Market Road, City, State - PIN"
-                className="w-full px-3.5 py-2.5 rounded-xl bg-slate-900 border border-slate-700 text-white text-sm focus:outline-none focus:border-rose-500"
+                placeholder="12/903, Friends Society, Vasundhara, Ghaziabad 201012"
+                className="w-full px-3.5 py-2 rounded-xl bg-slate-900 border border-slate-700 text-white text-sm focus:outline-none focus:border-rose-500"
               />
             </div>
 
-            <div>
-              <label className="block text-xs font-semibold text-slate-300 mb-1">
-                Contact Number *
-              </label>
-              <input
-                type="tel"
-                value={setupForm.contact}
-                onChange={(e) =>
-                  setSetupForm({ ...setupForm, contact: e.target.value })
-                }
-                placeholder="+91 98XXXXXXXX"
-                className="w-full px-3.5 py-2.5 rounded-xl bg-slate-900 border border-slate-700 text-white text-sm focus:outline-none focus:border-rose-500"
-              />
+            <div className="grid grid-cols-2 gap-2">
+              <div>
+                <label className="block text-xs font-semibold text-slate-300 mb-1">
+                  Primary Phone *
+                </label>
+                <input
+                  type="tel"
+                  value={setupForm.contact}
+                  onChange={(e) =>
+                    setSetupForm({ ...setupForm, contact: e.target.value })
+                  }
+                  placeholder="+91 98XXXXXXXX"
+                  className="w-full px-3 py-2.5 rounded-xl bg-slate-900 border border-slate-700 text-white text-xs focus:outline-none focus:border-rose-500"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-slate-300 mb-1">
+                  Second Phone (Opt.)
+                </label>
+                <input
+                  type="tel"
+                  value={setupForm.contact2 || ''}
+                  onChange={(e) =>
+                    setSetupForm({ ...setupForm, contact2: e.target.value })
+                  }
+                  placeholder="+91 99XXXXXXXX"
+                  className="w-full px-3 py-2.5 rounded-xl bg-slate-900 border border-slate-700 text-white text-xs focus:outline-none focus:border-rose-500"
+                />
+              </div>
             </div>
 
             <div>
@@ -1035,12 +1173,42 @@ export default function App() {
               </label>
               <input
                 type="text"
-                value={setupForm.gstin}
+                value={setupForm.gstin || ''}
                 onChange={(e) =>
                   setSetupForm({ ...setupForm, gstin: e.target.value })
                 }
                 placeholder="e.g., 09ABCDE1234F1Z5 (Optional)"
-                className="w-full px-3.5 py-2.5 rounded-xl bg-slate-900 border border-slate-700 text-white text-sm uppercase focus:outline-none focus:border-rose-500"
+                className="w-full px-3.5 py-2 rounded-xl bg-slate-900 border border-slate-700 text-white text-sm uppercase focus:outline-none focus:border-rose-500"
+              />
+            </div>
+
+            <div>
+              <label className="block text-xs font-semibold text-slate-300 mb-1 flex items-center gap-1">
+                <QrCode className="w-3.5 h-3.5 text-emerald-400" /> Shop Location QR Link (Google Maps URL)
+              </label>
+              <input
+                type="url"
+                value={setupForm.locationQrUrl || ''}
+                onChange={(e) =>
+                  setSetupForm({ ...setupForm, locationQrUrl: e.target.value })
+                }
+                placeholder="https://maps.google.com/?q=..."
+                className="w-full px-3.5 py-2 rounded-xl bg-slate-900 border border-slate-700 text-white text-xs focus:outline-none focus:border-rose-500"
+              />
+            </div>
+
+            <div>
+              <label className="block text-xs font-semibold text-slate-300 mb-1 flex items-center gap-1">
+                <QrCode className="w-3.5 h-3.5 text-amber-400" /> Google Review QR Link
+              </label>
+              <input
+                type="url"
+                value={setupForm.reviewQrUrl || ''}
+                onChange={(e) =>
+                  setSetupForm({ ...setupForm, reviewQrUrl: e.target.value })
+                }
+                placeholder="https://g.page/r/..."
+                className="w-full px-3.5 py-2 rounded-xl bg-slate-900 border border-slate-700 text-white text-xs focus:outline-none focus:border-rose-500"
               />
             </div>
 
@@ -1121,7 +1289,7 @@ export default function App() {
             </span>
           </div>
           <p className="text-[11px] text-slate-500 truncate">
-            {storeProfile.gstin ? `GSTIN: ${storeProfile.gstin}` : storeProfile.contact}
+            FY {activeFyInfo.fy} • {storeProfile.gstin ? `GSTIN: ${storeProfile.gstin}` : storeProfile.contact}
           </p>
         </div>
 
@@ -1132,7 +1300,7 @@ export default function App() {
               setIsEditingProfile(true);
             }}
             className="p-2 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700"
-            title="Edit Shop Receipt Header"
+            title="Edit Shop Details & QRs"
           >
             <Settings className="w-4 h-4" />
           </button>
@@ -1171,7 +1339,7 @@ export default function App() {
                 1. Add Product to Bill
               </h2>
               <span className="text-[11px] font-bold text-rose-600">
-                Bill #{String(billSeq).padStart(4, '0')}
+                INV-{activeFyInfo.fy}-{String(activeFyInfo.seq).padStart(4, '0')}
               </span>
             </div>
 
@@ -1306,7 +1474,6 @@ export default function App() {
                 </div>
               </div>
 
-              {/* Optional Customer Name & 10-Digit Phone Number */}
               <div className="space-y-2 pt-1">
                 <div className="grid grid-cols-2 gap-2">
                   <input
@@ -1378,7 +1545,7 @@ export default function App() {
             <div className="space-y-3">
               <div className="flex items-center justify-between no-print">
                 <span className="text-xs font-extrabold uppercase text-emerald-700">
-                  Receipt Ready for 58mm Printer
+                  Receipt Ready (58mm + QRs)
                 </span>
                 <button
                   onClick={() => setGeneratedReceipt(null)}
@@ -1392,13 +1559,33 @@ export default function App() {
                 id="thermal-receipt-print-area"
                 className="bg-white border border-slate-300 rounded-xl p-5 mx-auto max-w-[300px] shadow-md text-slate-900 font-mono text-xs"
               >
-                {/* ONLY Business Name is centered; address, phone, GSTIN are left-aligned */}
+                {/* ONLY Business Name is centered, bolded, and slightly larger */}
                 <div className="space-y-0.5 pb-3 border-b border-dashed border-slate-400">
-                  <h2 className="text-base font-black uppercase tracking-wide text-center pb-1">
+                  <h2 className="text-lg font-black uppercase tracking-wide text-center pb-1 leading-tight">
                     {storeProfile.businessName}
                   </h2>
                   <p className="text-[11px] leading-snug text-left">{storeProfile.address}</p>
-                  <p className="text-[11px] text-left">Ph: {storeProfile.contact}</p>
+
+                  {/* Location QR directly after address */}
+                  {locationQrDataUrl && (
+                    <div className="py-1.5 flex items-center gap-2">
+                      <img
+                        src={locationQrDataUrl}
+                        alt="Shop Location QR"
+                        className="w-16 h-16 border border-slate-200"
+                      />
+                      <span className="text-[10px] font-bold leading-tight text-slate-700">
+                        Scan for Store Location
+                      </span>
+                    </div>
+                  )}
+
+                  {/* Both Primary & Secondary Phone Numbers */}
+                  <p className="text-[11px] text-left">
+                    Ph: {storeProfile.contact}
+                    {storeProfile.contact2 ? ` / ${storeProfile.contact2}` : ''}
+                  </p>
+
                   {storeProfile.gstin && (
                     <p className="text-[11px] font-bold text-left">
                       GSTIN: {storeProfile.gstin}
@@ -1480,11 +1667,27 @@ export default function App() {
                   </div>
                 </div>
 
-                <div className="pt-3 text-left space-y-1">
+                {/* Thank You + Visit Again + Polite Google Review Request & QR */}
+                <div className="pt-3 text-left space-y-1.5">
                   <p className="text-[11px] font-semibold">
                     Thank you for shopping with us!
                   </p>
                   <p className="text-[11px] font-bold">Visit Again!</p>
+
+                  {reviewQrDataUrl && (
+                    <div className="pt-2 border-t border-dotted border-slate-300 space-y-1.5">
+                      <p className="text-[10px] leading-snug text-slate-700">
+                        Loved your experience? Please scan the QR below to share a Google review!
+                      </p>
+                      <div className="flex justify-center">
+                        <img
+                          src={reviewQrDataUrl}
+                          alt="Google Review QR"
+                          className="w-20 h-20 border border-slate-200"
+                        />
+                      </div>
+                    </div>
+                  )}
                 </div>
               </div>
 
@@ -1494,23 +1697,26 @@ export default function App() {
                   onClick={handlePrintThermal}
                   className="py-3 px-3 rounded-xl bg-slate-900 text-white text-xs font-bold flex items-center justify-center gap-1.5 shadow-sm"
                 >
-                  <Printer className="w-4 h-4 text-emerald-400" /> System Print (58mm)
+                  <Printer className="w-4 h-4 text-emerald-400" /> Print Bill + QRs
                 </button>
                 <button
                   type="button"
                   onClick={handleSendToPrinterApp}
                   className="py-3 px-3 rounded-xl bg-indigo-600 text-white text-xs font-bold flex items-center justify-center gap-1.5 shadow-sm"
                 >
-                  <Printer className="w-4 h-4" /> Bluetooth Print App
+                  <Printer className="w-4 h-4" /> Bluetooth Text Print
                 </button>
               </div>
+              <p className="text-[10px] text-slate-400 text-center no-print">
+                Tip: Select <strong>RawBT</strong> inside <strong>Print Bill + QRs</strong> to print both QR codes on your 58mm thermal printer.
+              </p>
             </div>
           )}
         </main>
       )}
 
       {/* ======================================================== */}
-      {/* TAB 2: QUICK SALE                                        */}
+      {/* TAB 2: QUICK SALE (INCLUDES CREDIT PAYMENT RECEIPTS)     */}
       {/* ======================================================== */}
       {activeTab === 'sale' && (
         <main className="p-4 space-y-4">
@@ -1629,37 +1835,44 @@ export default function App() {
 
           <div className="space-y-2">
             <h2 className="text-xs font-bold uppercase tracking-wider text-slate-500 px-1">
-              Today&apos;s Counter Entries ({todayQuickList.length})
+              Today&apos;s Counter Entries & Payment Receipts ({todayQuickList.length})
             </h2>
 
             {todayQuickList.length === 0 ? (
               <div className="bg-white rounded-2xl p-6 text-center border border-dashed border-slate-300">
                 <Tag className="w-8 h-8 text-slate-300 mx-auto mb-2" />
                 <p className="text-sm font-semibold text-slate-600">
-                  No sales or returns recorded today
+                  No sales, credit receipts, or returns recorded today
                 </p>
               </div>
             ) : (
               <div className="space-y-2">
                 {todayQuickList.map((s) => {
                   const isReturn = s.type === 'RETURN';
+                  const isCreditReceipt = s.type === 'CREDIT_RECEIPT';
                   return (
                     <div
                       key={s.id}
                       className={`p-3 rounded-xl border flex items-center justify-between ${
                         isReturn
                           ? 'bg-rose-50/70 border-rose-200'
+                          : isCreditReceipt
+                          ? 'bg-emerald-50/60 border-emerald-200'
                           : 'bg-white border-slate-200'
                       }`}
                     >
                       <div className="min-w-0 pr-2">
-                        <div className="flex items-center gap-2">
+                        <div className="flex items-center gap-1.5 flex-wrap">
                           <span
                             className={`font-extrabold ${
-                              isReturn ? 'text-rose-700' : 'text-slate-900'
+                              isReturn
+                                ? 'text-rose-700'
+                                : isCreditReceipt
+                                ? 'text-emerald-800'
+                                : 'text-slate-900'
                             }`}
                           >
-                            {isReturn ? '-' : ''}
+                            {isReturn ? '-' : '+'}
                             {formatINR(s.amount)}
                           </span>
                           <span
@@ -1677,6 +1890,11 @@ export default function App() {
                           >
                             {isReturn ? 'CASH RETURN' : s.payment_mode}
                           </span>
+                          {isCreditReceipt && (
+                            <span className="text-[9px] font-extrabold uppercase px-1.5 py-0.5 rounded bg-amber-100 text-amber-800">
+                              Payment Receipt
+                            </span>
+                          )}
                         </div>
                         <p className="text-xs text-slate-600 truncate mt-0.5">
                           {s.note}
@@ -1950,7 +2168,10 @@ export default function App() {
 
             <div className="grid grid-cols-2 gap-2.5 mt-4">
               <button
-                onClick={() => setShowPaymentModal(true)}
+                onClick={() => {
+                  setPaymentMode('CASH');
+                  setShowPaymentModal(true);
+                }}
                 className="py-2.5 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold flex items-center justify-center gap-1.5"
               >
                 <ArrowDownLeft className="w-4 h-4" /> Receive Payment
@@ -2034,7 +2255,7 @@ export default function App() {
                 {formatINR(analytics.netCashInHandAllTime)}
               </p>
               <span className="text-[10px] text-slate-400">
-                After {formatINR(analytics.allCashReturns)} returns
+                Includes cash sales & credit receipts
               </span>
             </div>
 
@@ -2058,7 +2279,7 @@ export default function App() {
                   <Calendar className="w-4 h-4 text-rose-600" /> Day-Wise Sales Lookup
                 </h2>
                 <p className="text-[11px] text-slate-400">
-                  Pick any date to view full sales & returns
+                  Pick any date to view full sales & receipts
                 </p>
               </div>
               <input
@@ -2073,7 +2294,7 @@ export default function App() {
             <div className="bg-slate-900 text-white rounded-xl p-3.5 space-y-2.5">
               <div className="flex justify-between items-baseline">
                 <span className="text-xs text-slate-400">
-                  Net Business ({selectedDashboardDate})
+                  Net Inflow ({selectedDashboardDate})
                 </span>
                 <span className="text-lg font-extrabold text-emerald-400">
                   {formatINR(selectedDateDetails.netDayTotal)}
@@ -2116,7 +2337,7 @@ export default function App() {
 
             {selectedDateDetails.transactions.length === 0 ? (
               <p className="text-xs text-slate-400 text-center py-3">
-                No counter bills or quick sales on {selectedDashboardDate}.
+                No counter bills, quick sales, or receipts on {selectedDashboardDate}.
               </p>
             ) : (
               <div className="space-y-1.5 max-h-60 overflow-y-auto pr-1">
@@ -2260,7 +2481,7 @@ export default function App() {
             className="bg-white w-full max-w-sm rounded-2xl p-5 space-y-3.5 shadow-2xl"
           >
             <h3 className="text-base font-extrabold text-slate-900">
-              Edit {editingSale.type === 'RETURN' ? 'Cash Return' : 'Quick Sale'} Entry
+              Edit {editingSale.type === 'RETURN' ? 'Cash Return' : 'Counter'} Entry
             </h3>
 
             <div>
@@ -2285,7 +2506,7 @@ export default function App() {
                   Payment Mode
                 </label>
                 <div className="grid grid-cols-4 gap-1.5">
-                  {['CASH', 'UPI', 'CARD', 'BANK'].map((m) => (
+                  {PAYMENT_MODES.map((m) => (
                     <button
                       key={m}
                       type="button"
@@ -2338,36 +2559,75 @@ export default function App() {
         </div>
       )}
 
-      {/* PAYMENT RECEIVED MODAL */}
+      {/* PAYMENT RECEIVED (CREDIT REPAYMENT WITH PAYMENT MODE) MODAL */}
       {showPaymentModal && activeCreditor && (
         <div className="fixed inset-0 z-40 bg-black/50 flex items-end sm:items-center justify-center p-4 no-print">
           <form
             onSubmit={handleRecordRepayment}
-            className="bg-white w-full max-w-sm rounded-2xl p-5 space-y-4 shadow-2xl"
+            className="bg-white w-full max-w-sm rounded-2xl p-5 space-y-3.5 shadow-2xl"
           >
-            <h3 className="text-base font-extrabold text-slate-900">
-              Record Payment from {activeCreditor.name}
-            </h3>
-            <p className="text-xs text-slate-500">
-              Current Due: <strong>{formatINR(activeCreditor.total_due)}</strong>
-            </p>
-            <input
-              type="number"
-              inputMode="decimal"
-              value={paymentAmount}
-              onChange={(e) => setPaymentAmount(e.target.value)}
-              placeholder="Amount Received (₹)"
-              className="w-full px-3.5 py-3 text-xl font-bold bg-slate-50 border border-slate-200 rounded-xl"
-              autoFocus
-            />
+            <div>
+              <h3 className="text-base font-extrabold text-slate-900">
+                Receive Credit Payment
+              </h3>
+              <p className="text-xs text-slate-500 mt-0.5">
+                From <strong>{activeCreditor.name}</strong> • Due:{' '}
+                <strong className="text-rose-600">
+                  {formatINR(activeCreditor.total_due)}
+                </strong>
+              </p>
+            </div>
+
+            <div>
+              <label className="block text-xs font-semibold text-slate-600 mb-1">
+                Amount Received (₹) *
+              </label>
+              <input
+                type="number"
+                inputMode="decimal"
+                value={paymentAmount}
+                onChange={(e) => setPaymentAmount(e.target.value)}
+                placeholder="0"
+                className="w-full px-3.5 py-3 text-2xl font-extrabold bg-slate-50 border border-slate-200 rounded-xl focus:outline-none focus:border-emerald-600"
+                autoFocus
+              />
+            </div>
+
+            {/* Required Payment Mode Selector: CASH, UPI, CARD, BANK */}
+            <div>
+              <label className="block text-xs font-semibold text-slate-600 mb-1">
+                Select Payment Mode *
+              </label>
+              <div className="grid grid-cols-4 gap-1.5">
+                {PAYMENT_MODES.map((mode) => (
+                  <button
+                    key={mode}
+                    type="button"
+                    onClick={() => setPaymentMode(mode)}
+                    className={`py-2.5 rounded-xl text-xs font-extrabold border transition ${
+                      paymentMode === mode
+                        ? 'bg-emerald-600 text-white border-emerald-600 shadow-sm'
+                        : 'bg-slate-50 text-slate-700 border-slate-200'
+                    }`}
+                  >
+                    {mode}
+                  </button>
+                ))}
+              </div>
+              <p className="text-[10px] text-emerald-700 mt-1 font-medium">
+                ✓ Automatically adds to today&apos;s {paymentMode} inflow & Quick Sale tab
+              </p>
+            </div>
+
             <input
               type="text"
               value={paymentNote}
               onChange={(e) => setPaymentNote(e.target.value)}
-              placeholder="Mode / Note (e.g., Cash Jama, UPI)"
+              placeholder="Optional note (e.g., Part payment)"
               className="w-full px-3.5 py-2.5 text-sm bg-slate-50 border border-slate-200 rounded-xl"
             />
-            <div className="flex gap-2">
+
+            <div className="flex gap-2 pt-1">
               <button
                 type="button"
                 onClick={() => setShowPaymentModal(false)}
@@ -2377,9 +2637,9 @@ export default function App() {
               </button>
               <button
                 type="submit"
-                className="flex-1 py-2.5 rounded-xl bg-emerald-600 text-white text-xs font-bold"
+                className="flex-1 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold"
               >
-                Save Payment
+                Save {paymentMode} Receipt
               </button>
             </div>
           </form>
@@ -2412,7 +2672,6 @@ export default function App() {
             </div>
 
             <div className="space-y-2">
-              {/* Separate CSV Export specifically for Billing Customer Name + Phone Directory */}
               <button
                 onClick={handleExportCustomersCSV}
                 className="w-full py-2.5 px-3 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold flex items-center justify-center gap-2"
