@@ -30,7 +30,8 @@ import {
   Tag,
   Calendar,
   Plus,
-  X
+  X,
+  Contact
 } from 'lucide-react';
 
 const STORAGE_KEYS = {
@@ -38,6 +39,7 @@ const STORAGE_KEYS = {
   SALES: 'chunari_store_sales_v2',
   CREDITORS: 'chunari_store_creditors_v2',
   LEDGER: 'chunari_store_ledger_v2',
+  BILL_CUSTOMERS: 'chunari_bill_customers_v3',
   BILL_SEQ: 'chunari_bill_seq_v2',
   PIN: 'chunari_store_pin_v2',
   LAST_BACKUP: 'chunari_last_backup_v2'
@@ -113,6 +115,15 @@ export default function App() {
     }
   });
 
+  // Dedicated Directory of Billing Customers (Name + 10-digit Phone)
+  const [billCustomers, setBillCustomers] = useState(() => {
+    try {
+      return JSON.parse(localStorage.getItem(STORAGE_KEYS.BILL_CUSTOMERS)) || [];
+    } catch {
+      return [];
+    }
+  });
+
   const [billSeq, setBillSeq] = useState(() => {
     return parseInt(localStorage.getItem(STORAGE_KEYS.BILL_SEQ) || '1', 10);
   });
@@ -136,6 +147,7 @@ export default function App() {
   const [billItems, setBillItems] = useState([]);
   const [discountPercent, setDiscountPercent] = useState(0);
   const [billCustomerName, setBillCustomerName] = useState('');
+  const [billCustomerPhone, setBillCustomerPhone] = useState('');
   const [billPaymentMode, setBillPaymentMode] = useState('CASH');
   const [generatedReceipt, setGeneratedReceipt] = useState(null);
 
@@ -175,6 +187,10 @@ export default function App() {
   useEffect(() => {
     localStorage.setItem(STORAGE_KEYS.LEDGER, JSON.stringify(ledgerEntries));
   }, [ledgerEntries]);
+
+  useEffect(() => {
+    localStorage.setItem(STORAGE_KEYS.BILL_CUSTOMERS, JSON.stringify(billCustomers));
+  }, [billCustomers]);
 
   useEffect(() => {
     localStorage.setItem(STORAGE_KEYS.BILL_SEQ, String(billSeq));
@@ -222,7 +238,7 @@ export default function App() {
   };
 
   // ==========================================
-  // 1. THERMAL RECEIPT BILLING LOGIC (58MM)
+  // 1. THERMAL RECEIPT BILLING LOGIC (58MM / 32-COL ALIGNED)
   // ==========================================
   const handleAddBillItem = (e) => {
     e.preventDefault();
@@ -273,13 +289,44 @@ export default function App() {
       return;
     }
 
+    const cleanCustName = billCustomerName.trim();
+    const cleanCustPhone = billCustomerPhone.replace(/\D/g, '');
+
+    if (cleanCustPhone && cleanCustPhone.length !== 10) {
+      triggerToast('Customer phone must be 10 digits (or leave empty)', 'error');
+      return;
+    }
+
     const nowIso = new Date().toISOString();
     const invoiceNo = `INV-${new Date().getFullYear()}-${String(billSeq).padStart(4, '0')}`;
+
+    // Save to Customer Contacts Directory ONLY when BOTH Name AND 10-digit Phone are entered
+    // Deduplicate: do NOT create double entry if BOTH Name (case-insensitive) AND Phone match existing record
+    let customerSavedMsg = '';
+    if (cleanCustName && cleanCustPhone.length === 10) {
+      const exactMatchExists = billCustomers.some(
+        (cust) =>
+          cust.name.trim().toLowerCase() === cleanCustName.toLowerCase() &&
+          cust.phone === cleanCustPhone
+      );
+
+      if (!exactMatchExists) {
+        const newContact = {
+          id: 'cust_' + Date.now(),
+          name: cleanCustName,
+          phone: cleanCustPhone,
+          added_at: nowIso
+        };
+        setBillCustomers((prev) => [newContact, ...prev]);
+        customerSavedMsg = ' • Customer saved';
+      }
+    }
 
     const receiptObj = {
       invoiceNo,
       createdAt: nowIso,
-      customerName: billCustomerName.trim() || 'Walk-in Customer',
+      customerName: cleanCustName || 'Walk-in Customer',
+      customerPhone: cleanCustPhone || '',
       items: billItems,
       subtotal: billTotals.subtotal,
       discountPercent,
@@ -305,21 +352,38 @@ export default function App() {
     setBillItems([]);
     setDiscountPercent(0);
     setBillCustomerName('');
-    triggerToast(`Bill ${invoiceNo} generated`);
+    setBillCustomerPhone('');
+    triggerToast(`Bill ${invoiceNo} generated${customerSavedMsg}`);
+  };
+
+  // Center helper ONLY for Business Name on 32-column 58mm paper
+  const centerBusinessName = (text, width = 32) => {
+    const clean = String(text || '').trim();
+    if (!clean) return '';
+    if (clean.length >= width) return clean;
+    const pad = Math.floor((width - clean.length) / 2);
+    return ' '.repeat(pad) + clean;
+  };
+
+  // Strict 32-column fixed-width alignment for ITEM (16) + QTY (5) + AMOUNT (11) = 32 chars
+  const formatReceiptItemRow = (it) => {
+    const nameStr = String(it.name || '').slice(0, 15).padEnd(16, ' ');
+    const qtyStr = String(it.qty).padStart(4, ' ') + ' ';
+    const amtStr = ('Rs.' + Number(it.amount).toFixed(0)).padStart(11, ' ');
+    const line1 = `${nameStr}${qtyStr}${amtStr}`;
+    const line2 = `  @ Rs.${Number(it.mrp).toFixed(0)}`;
+    return `${line1}\n${line2}`;
   };
 
   const buildEscPosTextReceipt = (r) => {
     const line = '--------------------------------';
     const doubleLine = '================================';
-    const itemsText = r.items
-      .map(
-        (it) =>
-          `${it.name}\n  ${it.qty} x Rs.${it.mrp.toFixed(0)} = Rs.${it.amount.toFixed(0)}`
-      )
-      .join('\n');
+    // Columns: ITEM (16 chars) + QTY (5 chars) + AMOUNT (11 chars) = 32 chars total
+    const tableHeader = 'ITEM             QTY      AMOUNT';
+    const itemsText = r.items.map(formatReceiptItemRow).join('\n');
 
     return [
-      storeProfile.businessName.toUpperCase(),
+      centerBusinessName(storeProfile.businessName.toUpperCase()),
       storeProfile.address,
       `Ph: ${storeProfile.contact}`,
       storeProfile.gstin ? `GSTIN: ${storeProfile.gstin}` : '',
@@ -327,9 +391,10 @@ export default function App() {
       `BILL NO: ${r.invoiceNo}`,
       `DATE   : ${formatDateTime(r.createdAt)}`,
       `BUYER  : ${r.customerName}`,
+      r.customerPhone ? `PHONE  : ${r.customerPhone}` : '',
       `MODE   : ${r.paymentMode}`,
       line,
-      'ITEM              QTY     AMOUNT',
+      tableHeader,
       line,
       itemsText,
       line,
@@ -341,7 +406,8 @@ export default function App() {
       `NET PAYABLE      : Rs.${r.netTotal.toFixed(2)}`,
       doubleLine,
       'Thank you for shopping with us!',
-      'Visit Again!'
+      'Visit Again!',
+      '\n\n'
     ]
       .filter(Boolean)
       .join('\n');
@@ -562,7 +628,7 @@ export default function App() {
   };
 
   // ==========================================
-  // 4. NATIVE ANDROID FILESYSTEM & SHARE BACKUP
+  // 4. NATIVE ANDROID FILESYSTEM & SHARE BACKUP + SEPARATE CUSTOMER CSV
   // ==========================================
   const saveAndShareNativeFile = async (filename, content, mimeType) => {
     try {
@@ -602,7 +668,8 @@ export default function App() {
         storeProfile,
         sales,
         creditors,
-        ledgerEntries
+        ledgerEntries,
+        billCustomers
       },
       null,
       2
@@ -650,6 +717,28 @@ export default function App() {
     await saveAndShareNativeFile(filename, csvString, 'text/csv;charset=utf-8;');
   };
 
+  // Dedicated Separate CSV File for Billing Customers (Name + 10-Digit Phone Number)
+  const handleExportCustomersCSV = async () => {
+    if (billCustomers.length === 0) {
+      triggerToast('No customer contacts saved from bills yet', 'error');
+      return;
+    }
+    const dateStr = getLocalDateKey();
+    const filename = `Chunari_Customer_Contacts_${dateStr}.csv`;
+
+    const lines = [['Customer Name', 'Phone Number', 'Date Added']];
+    billCustomers.forEach((c) => {
+      lines.push([
+        `"${c.name.replace(/"/g, '""')}"`,
+        c.phone,
+        `"${formatDateShort(c.added_at)}"`
+      ]);
+    });
+
+    const csvString = lines.map((row) => row.join(',')).join('\n');
+    await saveAndShareNativeFile(filename, csvString, 'text/csv;charset=utf-8;');
+  };
+
   const handleImportJSON = (e) => {
     const file = e.target.files?.[0];
     if (!file) return;
@@ -668,6 +757,9 @@ export default function App() {
           setSales(parsed.sales);
           setCreditors(parsed.creditors);
           setLedgerEntries(parsed.ledgerEntries || []);
+          if (Array.isArray(parsed.billCustomers)) {
+            setBillCustomers(parsed.billCustomers);
+          }
           if (parsed.storeProfile) {
             localStorage.setItem(STORAGE_KEYS.PROFILE, JSON.stringify(parsed.storeProfile));
             setStoreProfile(parsed.storeProfile);
@@ -1065,6 +1157,9 @@ export default function App() {
         </div>
       )}
 
+      {/* ======================================================== */}
+      {/* TAB 1: THERMAL BILLING GENERATOR (58MM RECEIPT)          */}
+      {/* ======================================================== */}
       {activeTab === 'bill' && (
         <main className="p-4 space-y-4">
           <form
@@ -1159,7 +1254,7 @@ export default function App() {
           {billItems.length > 0 && (
             <div className="bg-white rounded-2xl p-4 border border-slate-200 shadow-sm space-y-3 no-print">
               <h3 className="text-xs font-extrabold uppercase tracking-wider text-slate-600">
-                2. Bill Summary & Discount
+                2. Bill Summary, Discount & Customer Info
               </h3>
 
               <div className="divide-y divide-slate-100">
@@ -1211,23 +1306,43 @@ export default function App() {
                 </div>
               </div>
 
-              <div className="grid grid-cols-2 gap-2 pt-1">
-                <input
-                  type="text"
-                  value={billCustomerName}
-                  onChange={(e) => setBillCustomerName(e.target.value)}
-                  placeholder="Customer Name (Opt.)"
-                  className="px-3 py-2 text-xs bg-slate-50 border border-slate-200 rounded-xl"
-                />
+              {/* Optional Customer Name & 10-Digit Phone Number */}
+              <div className="space-y-2 pt-1">
+                <div className="grid grid-cols-2 gap-2">
+                  <input
+                    type="text"
+                    value={billCustomerName}
+                    onChange={(e) => setBillCustomerName(e.target.value)}
+                    placeholder="Customer Name (Opt.)"
+                    className="px-3 py-2 text-xs bg-slate-50 border border-slate-200 rounded-xl focus:outline-none focus:border-rose-600"
+                  />
+                  <input
+                    type="tel"
+                    inputMode="numeric"
+                    maxLength={10}
+                    value={billCustomerPhone}
+                    onChange={(e) =>
+                      setBillCustomerPhone(e.target.value.replace(/\D/g, ''))
+                    }
+                    placeholder="10-Digit Phone (Opt.)"
+                    className="px-3 py-2 text-xs bg-slate-50 border border-slate-200 rounded-xl focus:outline-none focus:border-rose-600"
+                  />
+                </div>
+                {billCustomerName.trim() && billCustomerPhone.length === 10 && (
+                  <p className="text-[10px] text-emerald-700 font-semibold px-1">
+                    ✓ Will save customer to Contacts CSV (duplicates skipped automatically)
+                  </p>
+                )}
+
                 <select
                   value={billPaymentMode}
                   onChange={(e) => setBillPaymentMode(e.target.value)}
-                  className="px-3 py-2 text-xs font-bold bg-slate-50 border border-slate-200 rounded-xl"
+                  className="w-full px-3 py-2 text-xs font-bold bg-slate-50 border border-slate-200 rounded-xl"
                 >
-                  <option value="CASH">Paid: CASH</option>
-                  <option value="UPI">Paid: UPI</option>
-                  <option value="CARD">Paid: CARD</option>
-                  <option value="BANK">Paid: BANK</option>
+                  <option value="CASH">Payment Mode: CASH</option>
+                  <option value="UPI">Payment Mode: UPI</option>
+                  <option value="CARD">Payment Mode: CARD</option>
+                  <option value="BANK">Payment Mode: BANK</option>
                 </select>
               </div>
 
@@ -1258,6 +1373,7 @@ export default function App() {
             </div>
           )}
 
+          {/* GENERATED 58MM THERMAL RECEIPT PREVIEW & PRINT */}
           {generatedReceipt && (
             <div className="space-y-3">
               <div className="flex items-center justify-between no-print">
@@ -1276,18 +1392,19 @@ export default function App() {
                 id="thermal-receipt-print-area"
                 className="bg-white border border-slate-300 rounded-xl p-5 mx-auto max-w-[300px] shadow-md text-slate-900 font-mono text-xs"
               >
-                <div className="text-center space-y-0.5 pb-3 border-b border-dashed border-slate-400">
-                  <h2 className="text-base font-black uppercase tracking-wide">
+                {/* ONLY Business Name is centered; address, phone, GSTIN are left-aligned */}
+                <div className="space-y-0.5 pb-3 border-b border-dashed border-slate-400">
+                  <h2 className="text-base font-black uppercase tracking-wide text-center pb-1">
                     {storeProfile.businessName}
                   </h2>
-                  <p className="text-[11px] leading-snug">{storeProfile.address}</p>
-                  <p className="text-[11px]">{storeProfile.contact}</p>
+                  <p className="text-[11px] leading-snug text-left">{storeProfile.address}</p>
+                  <p className="text-[11px] text-left">Ph: {storeProfile.contact}</p>
                   {storeProfile.gstin && (
-                    <p className="text-[11px] font-bold">
+                    <p className="text-[11px] font-bold text-left">
                       GSTIN: {storeProfile.gstin}
                     </p>
                   )}
-                  <p className="pt-2 text-xs font-extrabold tracking-[0.2em] uppercase">
+                  <p className="pt-2 text-xs font-extrabold tracking-[0.15em] uppercase text-left">
                     TAX INVOICE / RECEIPT
                   </p>
                 </div>
@@ -1307,30 +1424,37 @@ export default function App() {
                     <span className="text-slate-600">CUSTOMER</span>
                     <span className="font-bold">{generatedReceipt.customerName}</span>
                   </div>
+                  {generatedReceipt.customerPhone && (
+                    <div className="flex justify-between">
+                      <span className="text-slate-600">PHONE</span>
+                      <span className="font-bold">{generatedReceipt.customerPhone}</span>
+                    </div>
+                  )}
                   <div className="flex justify-between">
                     <span className="text-slate-600">PAYMENT</span>
                     <span className="font-bold">{generatedReceipt.paymentMode}</span>
                   </div>
                 </div>
 
+                {/* Aligned ITEM (50%), QTY (17%), AMOUNT (33%) */}
                 <div className="py-2.5 border-b border-dashed border-slate-400">
-                  <div className="flex justify-between font-bold text-[10px] uppercase pb-1.5 border-b border-slate-300">
-                    <span className="w-1/2">ITEM</span>
-                    <span className="w-1/6 text-center">QTY</span>
+                  <div className="flex items-center font-bold text-[10px] uppercase pb-1.5 border-b border-slate-300">
+                    <span className="w-1/2 text-left">ITEM</span>
+                    <span className="w-1/6 text-right">QTY</span>
                     <span className="w-1/3 text-right">AMOUNT</span>
                   </div>
                   <div className="divide-y divide-dotted divide-slate-300">
                     {generatedReceipt.items.map((it) => (
-                      <div key={it.id} className="py-1.5 flex justify-between items-start">
-                        <div className="w-1/2 pr-1">
+                      <div key={it.id} className="py-1.5 flex items-start">
+                        <div className="w-1/2 pr-1 text-left">
                           <span className="font-bold block">{it.name}</span>
                           <span className="text-[10px] text-slate-600">
-                            @ ₹{it.mrp.toFixed(2)}
+                            @ ₹{it.mrp.toFixed(0)}
                           </span>
                         </div>
-                        <span className="w-1/6 text-center font-bold">{it.qty}</span>
+                        <span className="w-1/6 text-right font-bold">{it.qty}</span>
                         <span className="w-1/3 text-right font-bold">
-                          ₹{it.amount.toFixed(2)}
+                          ₹{it.amount.toFixed(0)}
                         </span>
                       </div>
                     ))}
@@ -1356,16 +1480,11 @@ export default function App() {
                   </div>
                 </div>
 
-                <div className="pt-3 text-center space-y-1">
+                <div className="pt-3 text-left space-y-1">
                   <p className="text-[11px] font-semibold">
-                    Payment received with thanks.
+                    Thank you for shopping with us!
                   </p>
-                  <p className="text-xs font-extrabold tracking-[0.18em] uppercase">
-                    THANK YOU
-                  </p>
-                  <p className="text-[10px] text-slate-600">
-                    Please visit {storeProfile.businessName} again!
-                  </p>
+                  <p className="text-[11px] font-bold">Visit Again!</p>
                 </div>
               </div>
 
@@ -1390,6 +1509,9 @@ export default function App() {
         </main>
       )}
 
+      {/* ======================================================== */}
+      {/* TAB 2: QUICK SALE                                        */}
+      {/* ======================================================== */}
       {activeTab === 'sale' && (
         <main className="p-4 space-y-4">
           <div className="grid grid-cols-2 gap-2 bg-slate-200/80 p-1 rounded-2xl">
@@ -1589,6 +1711,9 @@ export default function App() {
         </main>
       )}
 
+      {/* ======================================================== */}
+      {/* TAB 3: CREDIT ENTRY (UDHAAR)                             */}
+      {/* ======================================================== */}
       {activeTab === 'credit' && (
         <main className="p-4 space-y-4">
           <div className="bg-amber-50 border border-amber-200 rounded-2xl p-3.5 flex items-center justify-between">
@@ -1724,6 +1849,9 @@ export default function App() {
         </main>
       )}
 
+      {/* ======================================================== */}
+      {/* TAB 4: CUSTOMER LEDGERS                                  */}
+      {/* ======================================================== */}
       {activeTab === 'ledgers' && !activeCreditor && (
         <main className="p-4 space-y-3.5">
           <div className="flex gap-2">
@@ -1892,6 +2020,9 @@ export default function App() {
         </main>
       )}
 
+      {/* ======================================================== */}
+      {/* TAB 5: ANALYTICS DASHBOARD                               */}
+      {/* ======================================================== */}
       {activeTab === 'dashboard' && (
         <main className="p-4 space-y-4">
           <div className="grid grid-cols-2 gap-2.5">
@@ -2121,6 +2252,7 @@ export default function App() {
         </main>
       )}
 
+      {/* EDIT QUICK SALE MODAL */}
       {editingSale && (
         <div className="fixed inset-0 z-40 bg-black/50 flex items-end sm:items-center justify-center p-4 no-print">
           <form
@@ -2206,6 +2338,7 @@ export default function App() {
         </div>
       )}
 
+      {/* PAYMENT RECEIVED MODAL */}
       {showPaymentModal && activeCreditor && (
         <div className="fixed inset-0 z-40 bg-black/50 flex items-end sm:items-center justify-center p-4 no-print">
           <form
@@ -2253,12 +2386,13 @@ export default function App() {
         </div>
       )}
 
+      {/* BACKUP, CUSTOMER CONTACTS CSV & PIN MODAL */}
       {showBackupModal && (
         <div className="fixed inset-0 z-40 bg-black/50 flex items-end sm:items-center justify-center p-4 no-print">
           <div className="bg-white w-full max-w-sm rounded-2xl p-5 space-y-4 shadow-2xl max-h-[85vh] overflow-y-auto">
             <div className="flex justify-between items-center">
               <h3 className="text-base font-extrabold text-slate-900">
-                Device Backup & Security
+                Device Backup & Customer Contacts
               </h3>
               <button
                 onClick={() => setShowBackupModal(false)}
@@ -2270,25 +2404,34 @@ export default function App() {
 
             <div className="bg-emerald-50 border border-emerald-200 rounded-xl p-3 text-xs text-emerald-900 space-y-1">
               <p className="font-bold flex items-center gap-1.5">
-                <ShieldCheck className="w-4 h-4 text-emerald-600" /> Native Storage Export Fixed
+                <ShieldCheck className="w-4 h-4 text-emerald-600" /> 100% Local Device Storage
               </p>
               <p>
-                Files are saved directly to <strong>Internal Storage → Documents</strong> and open the Android Share Sheet so you can save to Downloads, Drive, or WhatsApp.
+                Exports save directly to <strong>Internal Storage → Documents</strong> and open the Android Share menu.
               </p>
             </div>
 
             <div className="space-y-2">
+              {/* Separate CSV Export specifically for Billing Customer Name + Phone Directory */}
               <button
-                onClick={handleExportJSON}
-                className="w-full py-2.5 px-3 rounded-xl bg-indigo-600 text-white text-xs font-bold flex items-center justify-center gap-2"
+                onClick={handleExportCustomersCSV}
+                className="w-full py-2.5 px-3 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold flex items-center justify-center gap-2"
               >
-                <Download className="w-4 h-4" /> Save & Share Full Backup (.JSON)
+                <Contact className="w-4 h-4" /> Export Customer Contacts (.CSV) ({billCustomers.length})
               </button>
+
               <button
                 onClick={handleExportCSV}
-                className="w-full py-2.5 px-3 rounded-xl bg-emerald-600 text-white text-xs font-bold flex items-center justify-center gap-2"
+                className="w-full py-2.5 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold flex items-center justify-center gap-2"
               >
                 <Download className="w-4 h-4" /> Export Sales & Ledgers (.CSV)
+              </button>
+
+              <button
+                onClick={handleExportJSON}
+                className="w-full py-2.5 px-3 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold flex items-center justify-center gap-2"
+              >
+                <Download className="w-4 h-4" /> Save Full Database Backup (.JSON)
               </button>
 
               <label className="w-full py-2.5 px-3 rounded-xl border border-dashed border-slate-300 text-slate-700 text-xs font-bold flex items-center justify-center gap-2 cursor-pointer hover:bg-slate-50">
@@ -2349,6 +2492,7 @@ export default function App() {
         </div>
       )}
 
+      {/* 5-TAB BOTTOM NAVIGATION BAR */}
       <nav className="fixed bottom-0 left-1/2 -translate-x-1/2 w-full max-w-md bg-white border-t border-slate-200 grid grid-cols-5 py-2 px-0.5 z-30 no-print">
         <button
           onClick={() => setActiveTab('bill')}
