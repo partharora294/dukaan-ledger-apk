@@ -110,261 +110,129 @@ const wrapText32 = (text, maxCols = 32) => {
   return out;
 };
 
-// High-resolution 384px (58mm thermal head width) Bitmap Receipt Renderer
-// Renders bold/large centered Business Name, crisp QR codes, two phone lines, and clean word-wrapped footer
-const renderThermalReceiptBitmapBase64 = async (receipt, profile, locQrUrl, revQrUrl) => {
-  const W = 384; // Exact 58mm thermal printhead width (384 dots @ 203 DPI)
-  const PAD_X = 8;
-  const MAX_W = W - PAD_X * 2;
-  const FONT = '"Courier New", Courier, monospace';
+// =========================================================================
+// NATIVE ESC/POS + HARDWARE QR CODE GENERATOR (100% PLAIN TEXT / RAW COMMAND)
+// =========================================================================
+// Why this solves all 3 issues at once:
+// 1. Sends pure ESC/POS text (NOT an image/bitmap), so RawBT NEVER prints the
+//    commercial license banner and uses the printer's native crisp 12x24 Font A
+//    (exact same large, sharp font size as your left receipt!).
+// 2. Uses native hardware ESC/POS GS ( k QR commands (Module Size = 6, Error
+//    Correction = L) so the printer draws ultra-sharp, large, easily scannable
+//    QR codes directly in hardware without needing paid image printing!
+const buildNativeEscPosWithHardwareQRs = (receipt, profile) => {
+  const ESC = '\x1B';
+  const GS = '\x1D';
+  const INIT = ESC + '@';
+  const ALIGN_LEFT = ESC + 'a\x00';
+  const ALIGN_CENTER = ESC + 'a\x01';
+  const BOLD_ON = ESC + 'E\x01';
+  const BOLD_OFF = ESC + 'E\x00';
 
-  const loadImage = (src) =>
-    new Promise((resolve) => {
-      if (!src) return resolve(null);
-      const img = new Image();
-      img.onload = () => resolve(img);
-      img.onerror = () => resolve(null);
-      img.src = src;
-    });
+  // Helper to generate native ESC/POS QR command block (GS ( k)
+  const makeEscPosQr = (url, moduleSize = 6) => {
+    const cleanUrl = String(url || '').trim();
+    if (!cleanUrl) return '';
+    // Byte length of URL + 3 header bytes (cn=49, fn=80, m=48)
+    const len = cleanUrl.length + 3;
+    const pL = String.fromCharCode(len & 0xff);
+    const pH = String.fromCharCode((len >> 8) & 0xff);
 
-  const [locImg, revImg] = await Promise.all([
-    loadImage(locQrUrl),
-    loadImage(revQrUrl)
-  ]);
+    const modelSelect = GS + '(k\x04\x00\x31\x41\x32\x00'; // QR Model 2
+    const sizeSelect = GS + '(k\x03\x00\x31\x43' + String.fromCharCode(moduleSize); // Large dot size (6)
+    const eccSelect = GS + '(k\x03\x00\x31\x45\x30'; // Error correction L (48) -> fewer dense dots, much easier to scan!
+    const storeData = GS + '(k' + pL + pH + '\x31\x50\x30' + cleanUrl;
+    const printQr = GS + '(k\x03\x00\x31\x51\x30';
 
-  // Helper to wrap pixel-accurate text on canvas
-  const wrapCanvasLines = (ctx, text, maxWidth) => {
-    const rawParas = String(text || '').split('\n');
-    const lines = [];
-    rawParas.forEach((para) => {
-      const words = para.trim().split(/\s+/).filter(Boolean);
-      let line = '';
-      words.forEach((word) => {
-        const test = line ? `${line} ${word}` : word;
-        if (ctx.measureText(test).width <= maxWidth) {
-          line = test;
-        } else {
-          if (line) lines.push(line);
-          line = word;
-        }
-      });
-      if (line) lines.push(line);
-    });
-    return lines;
+    return modelSelect + sizeSelect + eccSelect + storeData + printQr;
   };
 
-  // Pre-measure canvas height
-  const measureCanvas = document.createElement('canvas');
-  measureCanvas.width = W;
-  measureCanvas.height = 100;
-  const mCtx = measureCanvas.getContext('2d');
+  const line = '--------------------------------';
+  const doubleLine = '================================';
+  const tableHeader = 'ITEM             QTY      AMOUNT';
 
-  mCtx.font = `bold 19px ${FONT}`;
-  const addressLines = wrapCanvasLines(mCtx, profile.address, MAX_W);
+  const itemsText = receipt.items
+    .map((it) => {
+      const nameStr = String(it.name || '').slice(0, 15).padEnd(16, ' ');
+      const qtyStr = String(it.qty).padStart(4, ' ') + ' ';
+      const amtStr = ('Rs.' + Number(it.amount).toFixed(0)).padStart(11, ' ');
+      return `${nameStr}${qtyStr}${amtStr}\n  @ Rs.${Number(it.mrp).toFixed(0)}`;
+    })
+    .join('\n');
 
-  mCtx.font = `bold 18px ${FONT}`;
-  const reviewPromptLines = revImg
-    ? wrapCanvasLines(mCtx, 'Loved shopping with us? Please leave a Google review!', MAX_W)
-    : [];
+  const wrappedAddress = wrapText32(profile.address, 32).join('\n');
+  const wrappedReviewNote = profile.reviewQrUrl
+    ? wrapText32('Loved shopping with us? Please leave a Google review!', 32).join('\n')
+    : '';
 
-  let totalHeight = 20;
-  totalHeight += 68; // Bold Large Business Name (2 lines max)
-  totalHeight += addressLines.length * 24 + 8;
-  if (locImg) totalHeight += 155; // Location QR block
-  totalHeight += 24; // Ph 1
-  if (profile.contact2) totalHeight += 24; // Ph 2 on second line
-  if (profile.gstin) totalHeight += 24;
-  totalHeight += 26; // Divider
-  totalHeight += 26; // TAX INVOICE
-  totalHeight += 24 * 4; // Bill No, Date, Buyer, Mode
-  if (receipt.customerPhone) totalHeight += 24;
-  totalHeight += 24; // Divider
-  totalHeight += 26; // ITEM QTY AMOUNT header
-  totalHeight += 20; // Divider
-  totalHeight += receipt.items.length * 52; // Each item (2 lines)
-  totalHeight += 20; // Divider
-  totalHeight += 52; // Subtotal + Discount
-  totalHeight += 20; // Divider
-  totalHeight += 34; // NET PAYABLE
-  totalHeight += 24; // Divider
-  totalHeight += 54; // Thank you + Visit Again
-  if (revImg) {
-    totalHeight += reviewPromptLines.length * 24 + 175;
-  }
-  totalHeight += 65; // Bottom feed margin so tear bar never clips text
+  let out = INIT;
 
-  const canvas = document.createElement('canvas');
-  canvas.width = W;
-  canvas.height = totalHeight;
-  const ctx = canvas.getContext('2d');
+  // 1. Centered Business Name (Normal hardware Font A size, clean & centered)
+  out += ALIGN_CENTER + BOLD_OFF;
+  out += profile.businessName.toUpperCase() + '\n';
 
-  // Solid crisp white background & pure black ink (no grey antialiasing blur on thermal head)
-  ctx.fillStyle = '#FFFFFF';
-  ctx.fillRect(0, 0, W, totalHeight);
-  ctx.fillStyle = '#000000';
-  ctx.textBaseline = 'top';
+  // 2. Left-Aligned Address
+  out += ALIGN_LEFT;
+  out += wrappedAddress + '\n';
 
-  let y = 14;
-
-  const drawDashedLine = () => {
-    ctx.font = `bold 18px ${FONT}`;
-    ctx.textAlign = 'left';
-    ctx.fillText('--------------------------------', PAD_X, y);
-    y += 20;
-  };
-
-  const drawDoubleLine = () => {
-    ctx.font = `bold 18px ${FONT}`;
-    ctx.textAlign = 'left';
-    ctx.fillText('================================', PAD_X, y);
-    y += 22;
-  };
-
-  // 1. BOLD & BIGGER CENTERED BUSINESS NAME
-  ctx.font = `900 28px ${FONT}`;
-  const titleLines = wrapCanvasLines(ctx, profile.businessName.toUpperCase(), MAX_W);
-  ctx.textAlign = 'center';
-  titleLines.forEach((tl) => {
-    ctx.fillText(tl, W / 2, y);
-    y += 32;
-  });
-  y += 4;
-
-  // 2. Left-aligned Address
-  ctx.font = `bold 18px ${FONT}`;
-  ctx.textAlign = 'left';
-  addressLines.forEach((al) => {
-    ctx.fillText(al, PAD_X, y);
-    y += 23;
-  });
-  y += 4;
-
-  // 3. Location QR right after address
-  if (locImg) {
-    const qrSize = 136;
-    ctx.drawImage(locImg, PAD_X, y, qrSize, qrSize);
-    ctx.font = `bold 17px ${FONT}`;
-    ctx.fillText('Scan for', PAD_X + qrSize + 14, y + 42);
-    ctx.fillText('Store Location', PAD_X + qrSize + 14, y + 66);
-    y += qrSize + 14;
+  // 3. Location QR right after address (Large hardware QR)
+  if (profile.locationQrUrl && profile.locationQrUrl.trim()) {
+    out += '\n' + ALIGN_CENTER;
+    out += makeEscPosQr(profile.locationQrUrl.trim(), 6) + '\n';
+    out += 'Scan for Store Location\n';
+    out += ALIGN_LEFT;
   }
 
-  // 4. Phone 1 on Line 1, Phone 2 on Line 2 (Never split mid-number)
-  ctx.font = `bold 18px ${FONT}`;
-  ctx.textAlign = 'left';
-  ctx.fillText(`Ph: ${profile.contact}`, PAD_X, y);
-  y += 23;
+  // 4. Phone Numbers (Line 1 & Line 2) + GSTIN
+  out += `Ph: ${profile.contact}\n`;
   if (profile.contact2) {
-    ctx.fillText(`Ph: ${profile.contact2}`, PAD_X, y);
-    y += 23;
+    out += `Ph: ${profile.contact2}\n`;
   }
-
   if (profile.gstin) {
-    ctx.fillText(`GSTIN: ${profile.gstin}`, PAD_X, y);
-    y += 24;
+    out += `GSTIN: ${profile.gstin}\n`;
   }
 
-  drawDoubleLine();
+  out += doubleLine + '\n';
 
-  ctx.font = `900 19px ${FONT}`;
-  ctx.fillText('TAX INVOICE / RECEIPT', PAD_X, y);
-  y += 26;
-
-  // 5. Invoice Metadata
-  ctx.font = `bold 18px ${FONT}`;
-  ctx.fillText(`BILL NO: ${receipt.invoiceNo}`, PAD_X, y);
-  y += 23;
-  ctx.fillText(`DATE   : ${formatDateTime(receipt.createdAt)}`, PAD_X, y);
-  y += 23;
-  ctx.fillText(`BUYER  : ${receipt.customerName}`, PAD_X, y);
-  y += 23;
+  // 5. Invoice Details
+  out += `BILL NO: ${receipt.invoiceNo}\n`;
+  out += `DATE   : ${formatDateTime(receipt.createdAt)}\n`;
+  out += `BUYER  : ${receipt.customerName}\n`;
   if (receipt.customerPhone) {
-    ctx.fillText(`PHONE  : ${receipt.customerPhone}`, PAD_X, y);
-    y += 23;
+    out += `PHONE  : ${receipt.customerPhone}\n`;
   }
-  ctx.fillText(`MODE   : ${receipt.paymentMode}`, PAD_X, y);
-  y += 24;
+  out += `MODE   : ${receipt.paymentMode}\n`;
 
-  drawDashedLine();
+  out += line + '\n';
+  out += tableHeader + '\n';
+  out += line + '\n';
+  out += itemsText + '\n';
+  out += line + '\n';
 
-  // 6. Aligned Table Headers: ITEM (left), QTY (right @ x=245), AMOUNT (right @ W-PAD_X)
-  ctx.font = `900 18px ${FONT}`;
-  ctx.textAlign = 'left';
-  ctx.fillText('ITEM', PAD_X, y);
-  ctx.textAlign = 'right';
-  ctx.fillText('QTY', 245, y);
-  ctx.fillText('AMOUNT', W - PAD_X, y);
-  y += 23;
+  // 6. Totals
+  out += `SUBTOTAL         : Rs.${receipt.subtotal.toFixed(2)}\n`;
+  if (receipt.discountPercent > 0) {
+    out += `DISCOUNT (${receipt.discountPercent}%)   : -Rs.${receipt.discountAmount.toFixed(2)}\n`;
+  } else {
+    out += 'DISCOUNT (0%)    : Rs.0.00\n';
+  }
+  out += doubleLine + '\n';
+  out += `NET PAYABLE      : Rs.${receipt.netTotal.toFixed(2)}\n`;
+  out += doubleLine + '\n';
 
-  drawDashedLine();
+  // 7. Thank You + Review Note + Large Google Review QR
+  out += 'Thank you for shopping with us!\n';
+  out += 'Visit Again!\n';
 
-  // 7. Items Rows
-  receipt.items.forEach((it) => {
-    ctx.font = `bold 18px ${FONT}`;
-    ctx.textAlign = 'left';
-    const shortName = String(it.name || '').slice(0, 16);
-    ctx.fillText(shortName, PAD_X, y);
-
-    ctx.textAlign = 'right';
-    ctx.fillText(String(it.qty), 245, y);
-    ctx.fillText(`Rs.${Number(it.amount).toFixed(0)}`, W - PAD_X, y);
-    y += 22;
-
-    ctx.font = `bold 16px ${FONT}`;
-    ctx.textAlign = 'left';
-    ctx.fillText(`  @ Rs.${Number(it.mrp).toFixed(0)}`, PAD_X, y);
-    y += 24;
-  });
-
-  drawDashedLine();
-
-  // 8. Totals
-  ctx.font = `bold 18px ${FONT}`;
-  ctx.textAlign = 'left';
-  ctx.fillText('SUBTOTAL', PAD_X, y);
-  ctx.textAlign = 'right';
-  ctx.fillText(`Rs.${receipt.subtotal.toFixed(2)}`, W - PAD_X, y);
-  y += 24;
-
-  ctx.textAlign = 'left';
-  ctx.fillText(`DISCOUNT (${receipt.discountPercent}%)`, PAD_X, y);
-  ctx.textAlign = 'right';
-  ctx.fillText(`-Rs.${receipt.discountAmount.toFixed(2)}`, W - PAD_X, y);
-  y += 24;
-
-  drawDoubleLine();
-
-  ctx.font = `900 22px ${FONT}`;
-  ctx.textAlign = 'left';
-  ctx.fillText('NET PAYABLE', PAD_X, y);
-  ctx.textAlign = 'right';
-  ctx.fillText(`Rs.${receipt.netTotal.toFixed(2)}`, W - PAD_X, y);
-  y += 28;
-
-  drawDoubleLine();
-
-  // 9. Thank You & Word-Wrapped Google Review Prompt + Review QR
-  ctx.font = `bold 18px ${FONT}`;
-  ctx.textAlign = 'left';
-  ctx.fillText('Thank you for shopping with us!', PAD_X, y);
-  y += 23;
-  ctx.fillText('Visit Again!', PAD_X, y);
-  y += 28;
-
-  if (revImg) {
-    ctx.font = `bold 17px ${FONT}`;
-    reviewPromptLines.forEach((rl) => {
-      ctx.fillText(rl, PAD_X, y);
-      y += 22;
-    });
-    y += 6;
-    const revSize = 152;
-    ctx.drawImage(revImg, (W - revSize) / 2, y, revSize, revSize);
-    y += revSize + 12;
+  if (profile.reviewQrUrl && profile.reviewQrUrl.trim()) {
+    out += '\n' + wrappedReviewNote + '\n';
+    out += ALIGN_CENTER;
+    out += makeEscPosQr(profile.reviewQrUrl.trim(), 6) + '\n';
+    out += ALIGN_LEFT;
   }
 
-  const dataUrl = canvas.toDataURL('image/png');
-  return dataUrl.split(',')[1]; // Raw Base64 PNG
+  out += '\n\n\n';
+  return out;
 };
 
 export default function App() {
@@ -388,6 +256,7 @@ export default function App() {
   });
   const [isEditingProfile, setIsEditingProfile] = useState(false);
 
+  // Preview QR images for on-screen mobile preview (Low ECC 'L' + large size for easy camera scan)
   const [locationQrDataUrl, setLocationQrDataUrl] = useState('');
   const [reviewQrDataUrl, setReviewQrDataUrl] = useState('');
 
@@ -459,7 +328,6 @@ export default function App() {
   const [billCustomerPhone, setBillCustomerPhone] = useState('');
   const [billPaymentMode, setBillPaymentMode] = useState('CASH');
   const [generatedReceipt, setGeneratedReceipt] = useState(null);
-  const [isPrintingBitmap, setIsPrintingBitmap] = useState(false);
 
   // TAB 2: QUICK SALE & CASH RETURN STATE
   const [quickModeType, setQuickModeType] = useState('SALE');
@@ -513,14 +381,14 @@ export default function App() {
     }
   }, []);
 
-  // Generate High-Contrast Monochrome QR Codes Locally Whenever Profile Changes
+  // Generate Large, High-Contrast Preview QR Codes Locally (Error Correction 'L' = simpler, wider modules)
   useEffect(() => {
     if (!storeProfile) return;
     if (storeProfile.locationQrUrl && storeProfile.locationQrUrl.trim()) {
       QRCode.toDataURL(storeProfile.locationQrUrl.trim(), {
-        width: 180,
+        width: 240,
         margin: 1,
-        errorCorrectionLevel: 'M',
+        errorCorrectionLevel: 'L',
         color: { dark: '#000000', light: '#ffffff' }
       })
         .then((url) => setLocationQrDataUrl(url))
@@ -531,9 +399,9 @@ export default function App() {
 
     if (storeProfile.reviewQrUrl && storeProfile.reviewQrUrl.trim()) {
       QRCode.toDataURL(storeProfile.reviewQrUrl.trim(), {
-        width: 180,
+        width: 240,
         margin: 1,
-        errorCorrectionLevel: 'M',
+        errorCorrectionLevel: 'L',
         color: { dark: '#000000', light: '#ffffff' }
       })
         .then((url) => setReviewQrDataUrl(url))
@@ -710,121 +578,21 @@ export default function App() {
     triggerToast(`Bill ${invoiceNo} generated${customerSavedMsg}`);
   };
 
-  // Fallback Text Receipt (word-wrapped & two phone lines)
-  const buildEscPosTextReceipt = (r) => {
-    const line = '--------------------------------';
-    const doubleLine = '================================';
-    const tableHeader = 'ITEM             QTY      AMOUNT';
-    const itemsText = r.items
-      .map((it) => {
-        const nameStr = String(it.name || '').slice(0, 15).padEnd(16, ' ');
-        const qtyStr = String(it.qty).padStart(4, ' ') + ' ';
-        const amtStr = ('Rs.' + Number(it.amount).toFixed(0)).padStart(11, ' ');
-        return `${nameStr}${qtyStr}${amtStr}\n  @ Rs.${Number(it.mrp).toFixed(0)}`;
-      })
-      .join('\n');
-
-    const titleUpper = storeProfile.businessName.toUpperCase();
-    const centeredTitle =
-      titleUpper.length >= 32
-        ? titleUpper
-        : ' '.repeat(Math.floor((32 - titleUpper.length) / 2)) + titleUpper;
-
-    const wrappedAddress = wrapText32(storeProfile.address, 32).join('\n');
-    const wrappedReviewNote = storeProfile.reviewQrUrl
-      ? wrapText32('Loved shopping with us? Please leave a Google review!', 32).join('\n')
-      : '';
-
-    return [
-      centeredTitle,
-      wrappedAddress,
-      `Ph: ${storeProfile.contact}`,
-      storeProfile.contact2 ? `Ph: ${storeProfile.contact2}` : '',
-      storeProfile.gstin ? `GSTIN: ${storeProfile.gstin}` : '',
-      doubleLine,
-      `BILL NO: ${r.invoiceNo}`,
-      `DATE   : ${formatDateTime(r.createdAt)}`,
-      `BUYER  : ${r.customerName}`,
-      r.customerPhone ? `PHONE  : ${r.customerPhone}` : '',
-      `MODE   : ${r.paymentMode}`,
-      line,
-      tableHeader,
-      line,
-      itemsText,
-      line,
-      `SUBTOTAL         : Rs.${r.subtotal.toFixed(2)}`,
-      r.discountPercent > 0
-        ? `DISCOUNT (${r.discountPercent}%)   : -Rs.${r.discountAmount.toFixed(2)}`
-        : 'DISCOUNT (0%)    : Rs.0.00',
-      doubleLine,
-      `NET PAYABLE      : Rs.${r.netTotal.toFixed(2)}`,
-      doubleLine,
-      'Thank you for shopping with us!',
-      'Visit Again!',
-      wrappedReviewNote,
-      '\n\n'
-    ]
-      .filter(Boolean)
-      .join('\n');
-  };
-
-  // PRIMARY BLUETOOTH PRINT BUTTON:
-  // Renders the exact 384px 58mm receipt PNG image (with BOLD BIG Business Name + BOTH QR codes + 2 phone lines)
-  // and shares the image file directly to RawBT / Bluetooth Thermal Printer!
-  const handleBluetoothImagePrint = async () => {
-    if (!generatedReceipt || isPrintingBitmap) return;
-    setIsPrintingBitmap(true);
-    try {
-      const base64Png = await renderThermalReceiptBitmapBase64(
-        generatedReceipt,
-        storeProfile,
-        locationQrDataUrl,
-        reviewQrDataUrl
-      );
-
-      const fileName = `${generatedReceipt.invoiceNo.replace(/[^a-zA-Z0-9-]/g, '_')}.png`;
-      const savedFile = await Filesystem.writeFile({
-        path: fileName,
-        data: base64Png,
-        directory: Directory.Cache
-      });
-
-      await Share.share({
-        title: `Print ${generatedReceipt.invoiceNo}`,
-        url: savedFile.uri,
-        dialogTitle: 'Select RawBT to Print Bill with QRs'
-      });
-    } catch {
-      // Fallback to clean word-wrapped text if image share is unavailable
-      const rawText = buildEscPosTextReceipt(generatedReceipt);
-      try {
-        await Share.share({
-          title: `Print Receipt ${generatedReceipt.invoiceNo}`,
-          text: rawText,
-          dialogTitle: 'Select Bluetooth Print App'
-        });
-      } catch {
-        triggerToast('Unable to open Bluetooth print share sheet', 'error');
-      }
-    } finally {
-      setIsPrintingBitmap(false);
-    }
-  };
-
-  // Secondary Fast Text-Only Bluetooth Share (no images)
-  const handleBluetoothTextOnlyPrint = async () => {
+  // Sends native ESC/POS text + hardware QR commands directly to RawBT
+  // Zero image printing -> Zero RawBT commercial license watermark + Full-size crisp Font A + Large scannable QRs!
+  const handleBluetoothPrint = async () => {
     if (!generatedReceipt) return;
-    const rawText = buildEscPosTextReceipt(generatedReceipt);
+    const escPosPayload = buildNativeEscPosWithHardwareQRs(generatedReceipt, storeProfile);
     try {
       await Share.share({
         title: `Print Receipt ${generatedReceipt.invoiceNo}`,
-        text: rawText,
-        dialogTitle: 'Select Bluetooth Print App (Text Only)'
+        text: escPosPayload,
+        dialogTitle: 'Select RawBT to Print Receipt'
       });
     } catch {
       if (navigator.clipboard) {
-        navigator.clipboard.writeText(rawText);
-        triggerToast('Receipt text copied');
+        navigator.clipboard.writeText(escPosPayload);
+        triggerToast('Receipt copied for RawBT');
       }
     }
   };
@@ -1838,7 +1606,7 @@ export default function App() {
             </div>
           )}
 
-          {/* GENERATED 58MM THERMAL RECEIPT PREVIEW & BLUETOOTH BITMAP PRINT */}
+          {/* GENERATED 58MM THERMAL RECEIPT PREVIEW & BLUETOOTH PRINT */}
           {generatedReceipt && (
             <div className="space-y-3">
               <div className="flex items-center justify-between">
@@ -1854,21 +1622,21 @@ export default function App() {
               </div>
 
               <div className="bg-white border border-slate-300 rounded-xl p-5 mx-auto max-w-[300px] shadow-md text-slate-900 font-mono text-xs">
-                {/* BOLD & BIGGER CENTERED BUSINESS NAME */}
+                {/* Normal weight centered Business Name matching original v3 receipt */}
                 <div className="space-y-0.5 pb-3 border-b border-dashed border-slate-400">
-                  <h2 className="text-xl font-black uppercase tracking-wide text-center pb-1.5 leading-tight">
+                  <p className="text-xs font-normal uppercase tracking-wide text-center pb-1">
                     {storeProfile.businessName}
-                  </h2>
+                  </p>
                   <p className="text-[11px] leading-snug text-left">{storeProfile.address}</p>
 
                   {locationQrDataUrl && (
-                    <div className="py-1.5 flex items-center gap-2">
+                    <div className="py-2 flex flex-col items-center">
                       <img
                         src={locationQrDataUrl}
                         alt="Shop Location QR"
-                        className="w-16 h-16 border border-slate-200"
+                        className="w-28 h-28"
                       />
-                      <span className="text-[10px] font-bold leading-tight text-slate-700">
+                      <span className="text-[10px] text-slate-700 mt-1">
                         Scan for Store Location
                       </span>
                     </div>
@@ -1881,13 +1649,10 @@ export default function App() {
                   )}
 
                   {storeProfile.gstin && (
-                    <p className="text-[11px] font-bold text-left">
+                    <p className="text-[11px] text-left">
                       GSTIN: {storeProfile.gstin}
                     </p>
                   )}
-                  <p className="pt-2 text-xs font-extrabold tracking-[0.15em] uppercase text-left">
-                    TAX INVOICE / RECEIPT
-                  </p>
                 </div>
 
                 <div className="py-2.5 border-b border-dashed border-slate-400 space-y-1 text-[11px]">
@@ -1961,10 +1726,10 @@ export default function App() {
                 </div>
 
                 <div className="pt-3 text-left space-y-1.5">
-                  <p className="text-[11px] font-semibold">
+                  <p className="text-[11px]">
                     Thank you for shopping with us!
                   </p>
-                  <p className="text-[11px] font-bold">Visit Again!</p>
+                  <p className="text-[11px]">Visit Again!</p>
 
                   {reviewQrDataUrl && (
                     <div className="pt-2 border-t border-dotted border-slate-300 space-y-1.5">
@@ -1975,7 +1740,7 @@ export default function App() {
                         <img
                           src={reviewQrDataUrl}
                           alt="Google Review QR"
-                          className="w-20 h-20 border border-slate-200"
+                          className="w-28 h-28"
                         />
                       </div>
                     </div>
@@ -1983,28 +1748,14 @@ export default function App() {
                 </div>
               </div>
 
-              {/* Primary Bluetooth Print (Full Receipt + QRs + Bold Title) & Fast Text Backup */}
-              <div className="space-y-2">
-                <button
-                  type="button"
-                  disabled={isPrintingBitmap}
-                  onClick={handleBluetoothImagePrint}
-                  className="w-full py-3.5 px-4 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-sm font-extrabold flex items-center justify-center gap-2 shadow-md"
-                >
-                  <Printer className="w-5 h-5" />
-                  {isPrintingBitmap
-                    ? 'Preparing Receipt & QRs...'
-                    : 'Bluetooth Print (With QRs & Bold Header)'}
-                </button>
-
-                <button
-                  type="button"
-                  onClick={handleBluetoothTextOnlyPrint}
-                  className="w-full py-2 px-3 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-bold flex items-center justify-center gap-1.5"
-                >
-                  <Printer className="w-3.5 h-3.5" /> Fast Text-Only Print (No QRs)
-                </button>
-              </div>
+              <button
+                type="button"
+                onClick={handleBluetoothPrint}
+                className="w-full py-3.5 px-4 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-sm font-extrabold flex items-center justify-center gap-2 shadow-md"
+              >
+                <Printer className="w-5 h-5" />
+                Bluetooth Print (RawBT)
+              </button>
             </div>
           )}
         </main>
